@@ -2,6 +2,8 @@ name: Test Accord All-Features Development Branch
 on:
   push:
     branches: [comma4-accord26-all-v2]
+  pull_request:
+    branches: [comma4-accord26-all-v2]
 permissions:
   contents: read
 jobs:
@@ -13,6 +15,11 @@ jobs:
       - name: Compile all modified Python components
         run: |
           python3 -m py_compile openpilot/selfdrive/car/card.py openpilot/selfdrive/ui/mici/layouts/main.py openpilot/local_remote/controller.py openpilot/local_remote/ui_panel.py max_engine/*.py
+      - name: World’s Fastest route capture, display and paired transport
+        run: |
+          python3 -m py_compile openpilot/system/manager/process_config.py openpilot/selfdrive/ui/ui_state.py openpilot/selfdrive/ui/mici/onroad/{augmented_road_view,world_trail}.py openpilot/selfdrive/ui/mici/layouts/settings/toggles.py
+          python3 -m unittest discover -s openpilot/world_trails -p 'test_*.py'
+          node --test openpilot/world_trails/test_phone_client.mjs
       - name: MAX deterministic input/replay/proof unit tests
         run: python3 -m unittest -v max_engine.test_kernel
       - name: Local Remote pairing/state machine unit tests

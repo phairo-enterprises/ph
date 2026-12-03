@@ -1,13 +1,15 @@
 from collections.abc import Callable
+import time
 
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle, BigToggle, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigMultiParamToggle, BigToggle, GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.world_trails.display import phone_pairing
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -37,6 +39,24 @@ class ExperimentalModeConfirmPage(NavScroller):
     ])
 
 
+class TrailPairingDialog(BigDialog):
+  def __init__(self):
+    super().__init__("pair trail phone", "")
+    self._next_read_ms = 0
+
+  def _update_state(self):
+    super()._update_state()
+    if not ui_state.is_offroad():
+      self._card.set_value("")
+      if not self.is_dismissing:
+        self.dismiss()
+      return
+    now = time.monotonic_ns() // 1_000_000
+    if now >= self._next_read_ms:
+      self._card.set_value(phone_pairing(now) or "Connect the comma and phone to the same Wi-Fi.")
+      self._next_read_ms = now + 1000
+
+
 class TogglesLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -49,6 +69,11 @@ class TogglesLayoutMici(NavScroller):
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM")
     record_front = BigParamControl("record & upload cabin camera", "RecordFront", toggle_callback=restart_needed_callback)
     record_mic = BigParamControl("record & upload mic audio", "RecordAudio", toggle_callback=restart_needed_callback)
+    record_trail = BigParamControl("record & show trail", "WorldTrailRecording")
+    record_trail.set_enabled(ui_state.is_offroad)
+    pair_trail = BigButton("pair trail phone", "World’s Fastest")
+    pair_trail.set_enabled(ui_state.is_offroad)
+    pair_trail.set_click_callback(lambda: gui_app.push_widget(TrailPairingDialog()) if ui_state.is_offroad() else None)
     enable_openpilot = BigParamControl("enable sunnypilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
 
     self._scroller.add_widgets([
@@ -59,6 +84,8 @@ class TogglesLayoutMici(NavScroller):
       always_on_dm_toggle,
       record_front,
       record_mic,
+      record_trail,
+      pair_trail,
       enable_openpilot,
     ])
 
@@ -70,6 +97,7 @@ class TogglesLayoutMici(NavScroller):
       ("AlwaysOnDM", always_on_dm_toggle),
       ("RecordFront", record_front),
       ("RecordAudio", record_mic),
+      ("WorldTrailRecording", record_trail),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 

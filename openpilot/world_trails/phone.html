@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>World’s Fastest · comma trails</title>
+<style>
+:root{color-scheme:dark;font:100%/1.5 system-ui,sans-serif;color:#f6f7fb;background:#10161a}
+body{max-width:42rem;margin:0 auto;padding:1rem}header{margin-bottom:1rem}
+h1{font-size:1.55rem;margin:.25rem 0}form,section{background:#1b2328;padding:1rem;border-radius:.65rem}
+label,output{display:block}input,select,button,a.action{font:inherit;min-height:2.65rem;box-sizing:border-box}
+input,select{display:block;width:100%;padding:.4rem;margin:.2rem 0 .65rem;background:#10161a;color:inherit;border:1px solid #73828b;border-radius:.3rem}
+button,a.action{border:0;border-radius:.3rem;padding:.45rem .7rem;cursor:pointer;background:#ceeb7c;color:#152005}
+button:disabled{background:#596166;color:#e0e4e5;cursor:default}
+#embedded{display:block;border:0;width:100%;height:78vh;min-height:20rem;margin-top:.5rem;background:#10161a}
+#liveGame{margin-top:1rem}
+a.action{display:inline-flex;align-items:center;text-decoration:none;background:#35434a;color:inherit}
+.actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+[hidden]{display:none!important}canvas{display:block;width:100%;height:auto;background:#10161a;border-radius:.3rem}
+.caption,output{margin:.45rem 0;color:#d3dce0}
+</style>
+</head>
+<body>
+<header><h1>World’s Fastest · comma trails</h1></header>
+<form id="pairing" hidden>
+<label for="code">Pairing code from comma Settings</label>
+<input id="code" maxlength="14" autocapitalize="characters" autocomplete="off" spellcheck="false" required placeholder="AAAA-BBBB-CCCC">
+<button type="submit">Pair phone</button>
+</form>
+<section id="recordings" hidden>
+<label for="runs">Recorded drive</label>
+<select id="runs"></select>
+<div class="actions"><button id="newer" hidden>Newer runs</button><button id="older" hidden>Older runs</button></div>
+<p class="caption" id="position"></p>
+<canvas id="plot" width="600" height="320" role="img" aria-label="Vehicle breadcrumb trail and available road model lines"></canvas>
+<p class="caption">Orange marks the driven trail. Blue marks the current road model. The vehicle faces the top of the view.</p>
+<div class="actions"><button id="embed">Show live game here</button><button id="game">Open World’s Fastest in tab</button><a id="save" class="action" hidden>Download seed</a></div>
+</section>
+<div id="liveGame" hidden>
+<button id="leave" type="button">Close live game</button>
+<iframe id="embedded" title="World’s Fastest live game" sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-downloads" allow="fullscreen" allowfullscreen></iframe>
+</div>
+<output id="status" aria-live="polite">Connecting to the comma…</output>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const base = "/wf-trails/", gameOrigin = "https://backupstrats.com";
+let runs = [], offset = 0, picked = "", paired = false;
+let child, nonce, ready = false, delivered = new Map(), pending, error = "", lock = false;
+let nextList = 0, shown = "", listGeneration = 0, followLatest = true;
+const ctx = $("plot").getContext("2d");
+const status = message => { if ($("status").textContent !== message) $("status").textContent = message; };
+async function api(path, options) {
+  const response = await fetch(base + path, {cache:"no-store", ...options});
+  const data = await response.json();
+  if (response.status === 401) showPaired(false);
+  if (!response.ok) throw Error(data.error || "The comma could not complete the request.");
+  return data;
+}
+function showPaired(value) {
+  paired = value;
+  $("pairing").hidden = value;
+  $("recordings").hidden = !value;
+}
+$("pairing").onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await api("pair", {headers:{"X-Trail-Code":$("code").value}});
+    $("code").value = "";
+    showPaired(true);
+    nextList = 0;
+    status("Loading recorded drives…");
+    tick();
+  } catch (e) { status(e.message); }
+};
+function closeFrame() {
+  if (!$("liveGame").hidden) {
+    $("liveGame").hidden = true;
+    $("embedded").removeAttribute("src");
+  }
+}
+function pick(trip, keepConnection = false) {
+  if (picked !== trip) {
+    picked = trip;
+    shown = "";
+    pending = undefined;
+    delivered = new Map();
+    if (!keepConnection) { ready = false; child = undefined; closeFrame(); }
+    error = "";
+    ctx.clearRect(0, 0, 600, 320);
+  }
+  $("save").hidden = !picked;
+  $("save").href = base + "archive?trip=" + picked;
+  $("game").disabled = $("embed").disabled = !picked;
+}
+async function refreshList() {
+  const generation = listGeneration;
+  const data = await api("runs?offset=" + offset);
+  if (generation !== listGeneration) return;
+  showPaired(true);
+  runs = data.runs;
+  const options = runs.map(run => new Option("Run " + run.trip.slice(0,8), run.trip));
+  if (offset === 0) options.unshift(new Option("Latest drive · follow new runs", "latest"));
+  if (!options.length) options.push(new Option("Waiting for recorded motion", ""));
+  $("runs").replaceChildren(...options);
+  const index = runs.findIndex(run => run.trip === picked);
+  let desired = index >= 0 ? picked : runs[0]?.trip || "";
+  if (followLatest) {
+    desired = runs[0]?.trip || "";
+    if (index > 0 && ready && child && !child.closed) {
+      // Deliver the last points from the prior ignition before moving on, including
+      // intervening recorded drives when a phone tab resumes on the same Wi-Fi.
+      const unfinished = pending || runs[index].segments.some(s => (delivered.get(s.segment) || 0) < s.count);
+      desired = unfinished ? picked : runs[index-1].trip;
+    }
+  }
+  pick(desired, followLatest);
+  $("runs").value = followLatest ? "latest" : picked;
+  $("newer").hidden = offset === 0;
+  $("older").hidden = !data.more;
+}
+$("runs").onchange = () => {
+  followLatest = $("runs").value === "latest";
+  pick(followLatest ? runs[0]?.trip || "" : $("runs").value);
+  tick();
+};
+function changePage(delta) {
+  offset = Math.max(0, offset + delta);
+  followLatest = offset === 0;
+  listGeneration++;
+  nextList = 0;
+  tick();
+}
+$("older").onclick = () => changePage(50);
+$("newer").onclick = () => changePage(-50);
+function draw(samples, preview) {
+  const here = samples[samples.length-1];
+  if (!here) return;
+  const yaw = here.yawMrad / 1000, c = Math.cos(yaw), s = Math.sin(yaw);
+  // X forward, Y right, Z up at trip origin. Oblique view shows changes in height.
+  function project(forward, right, up) {
+    return [300 + right * .0028, 160 - forward * .00155 - up * .002];
+  }
+  function stroke(points, color, width) {
+    ctx.beginPath();
+    points.forEach(([x,y], idx) => idx ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
+  }
+  ctx.clearRect(0,0,600,320);
+  stroke(samples.map(p => {
+    const x = p.xMm - here.xMm, y = p.yMm - here.yMm;
+    return project(x*c + y*s, -x*s + y*c, p.zMm - here.zMm);
+  }), "#ffa956", 4);
+  const anchor = preview ? here : samples.slice().reverse().find(p => p.telemetry?.preview && here.tMs - p.tMs <= 1250);
+  const model = preview || anchor?.telemetry?.preview;
+  if (model && anchor) {
+    const ac = Math.cos(anchor.yawMrad / 1000), as = Math.sin(anchor.yawMrad / 1000);
+    function fromAnchor([f,r,u]) {
+      const x = anchor.xMm - here.xMm + f*ac - r*as;
+      const y = anchor.yMm - here.yMm + f*as + r*ac;
+      return project(x*c + y*s, -x*s + y*c, anchor.zMm - here.zMm + u);
+    }
+    for (const line of model.lanes || []) stroke(line.map(fromAnchor), "#7fabc4", 2);
+    if (model.path) stroke(model.path.map(fromAnchor), "#71d3f8", 3);
+  }
+  ctx.fillStyle = "#ceeb7c";
+  ctx.beginPath(); ctx.moveTo(300,151); ctx.lineTo(306,166);ctx.lineTo(294,166);ctx.fill();
+}
+function openGame(embedded) {
+  if (!picked) return;
+  error = "";
+  ready = false;
+  delivered = new Map();
+  pending = undefined;
+  nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(v=>v.toString(16).padStart(2,"0")).join("");
+  const link = new URL("/?open=comma", gameOrigin);
+  const params = new URLSearchParams({source:location.origin, pair:nonce});
+  if (embedded) params.set("mode","embedded");
+  link.hash = params;
+  closeFrame();
+  if (embedded) {
+    const frame = $("embedded");
+    $("liveGame").hidden = false;
+    frame.src = link.href;
+    child = frame.contentWindow;
+    $("liveGame").scrollIntoView({block:"start"});
+    status("Tap Connect in the live game. If the browser blocks embedding, open the game in a tab.");
+  } else {
+    child = window.open(link.href, "_blank");
+    if (!child) status("Allow a new game tab, or download the seed for file import.");
+    else status("Tap Connect in the World’s Fastest tab.");
+  }
+}
+$("embed").onclick = () => openGame(true);
+$("game").onclick = () => openGame(false);
+$("leave").onclick = () => {
+  child = undefined; ready = false; pending = undefined; error = "";
+  closeFrame();
+  status("Live game closed. The drive is saved on the comma.");
+};
+function send() {
+  pending.sentAt = Date.now();
+  child.postMessage({type:"wf.comma.chunk", pair:nonce, ...pending.body}, gameOrigin);
+}
+addEventListener("message", event => {
+  const m = event.data;
+  if (!child || event.source !== child || event.origin !== gameOrigin || !m || m.pair !== nonce) return;
+  if (m.type === "wf.comma.ready") {
+    ready = true;
+    if (pending) send();
+    tick();
+  } else if (m.type === "wf.comma.error") {
+    ready = false;
+    error = "Game transfer paused. " + String(m.message || "Reopen the game to retry.").slice(0,200);
+    status(error);
+  } else if (m.type === "wf.comma.ack" && pending) {
+    const {chunk} = pending.body;
+    if (m.trip !== chunk.trip || m.segment !== chunk.segment || !Number.isSafeInteger(m.next) ||
+        m.next < chunk.start + chunk.samples.length) return;
+    delivered.set(m.segment, chunk.start + chunk.samples.length);
+    pending = undefined;
+    tick();
+  }
+});
+function chunkURL(segment, start) {
+  return "chunk?" + new URLSearchParams({trip:picked, segment, start});
+}
+async function tick() {
+  if (lock) return;
+  lock = true;
+  try {
+    if (Date.now() >= nextList) {
+      nextList = Date.now() + 2000;
+      await refreshList();
+    }
+    if (!paired) return;
+    const run = runs.find(r => r.trip === picked);
+    if (!run || !run.segments.length) {
+      $("position").textContent = "";
+      status("Waiting for a recorded drive.");
+      return;
+    }
+    const last = run.segments[run.segments.length-1];
+    $("position").textContent = "Run " + picked.slice(0,8) + " · " + run.segments.length + " segment(s) · " + run.segments.reduce((n,s)=>n+s.count,0) + " samples";
+    const key = [picked, last.segment, last.count].join("/");
+    if (last.count && shown !== key) {
+      const body = await api(chunkURL(last.segment, Math.max(0, last.count-256)));
+      if (body.chunk.trip !== picked) return;
+      draw(body.chunk.samples, body.preview);
+      shown = key;
+    }
+    if (child && child.closed) { child = undefined; ready = false; status("Game closed. The drive is saved on the comma."); }
+    if (!child || !ready || error) {
+      if (!child && !error) status("Drive available on the comma.");
+      return;
+    }
+    if (pending) {
+      if (Date.now() - pending.sentAt >= 3000) send();
+      return;
+    }
+    const span = run.segments.find(s => (delivered.get(s.segment) || 0) < s.count);
+    if (!span) { status("Game has received the recorded drive. Waiting for new motion."); return; }
+    const windowWhenRequested = child;
+    const body = await api(chunkURL(span.segment, delivered.get(span.segment) || 0));
+    if (windowWhenRequested !== child || body.chunk.trip !== picked || !ready) return;
+    pending = {body};
+    send();
+    status("Transferring the drive to World’s Fastest…");
+  } catch (e) { status(e.message); }
+  finally { lock = false; }
+}
+addEventListener("pageshow", tick);
+addEventListener("visibilitychange", () => { nextList = 0; tick(); });
+setInterval(() => { if (paired || $("pairing").hidden) tick(); }, 500);
+tick();
+</script>
+</body>
+</html>
