@@ -42,6 +42,7 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
       const n = trip === id ? count : extraRuns.find(r=>r.trip===trip).segments[0].count;
       data = {chunk:{schema:'wf.comma.trail.v1',trip,segment:0,start,
         samples:Array.from({length:Math.min(512,n-start)}, (_,i)=>sample(start+i))}};
+      if (start + data.chunk.samples.length === n) data.live = true;
     } else throw Error('unexpected request '+url);
     return Promise.resolve({ok:true,status:200,json:async()=>data});
   }
@@ -85,6 +86,8 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(posts[0].message.chunk.start,0);
   assert.equal(posts[0].message.chunk.samples.length,512);
   assert.equal(posts[0].message.pair,pair);
+  assert.equal(posts[0].message.live,undefined);
+  assert.equal(posts[0].message.observedAtMs,undefined);
 
   // Simulate resuming after a hidden mobile tab stopped running timers; the recorder progressed.
   count=540; now+=90000;
@@ -100,6 +103,8 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   await settle();
   assert.equal(posts[2].message.chunk.start,512);
   assert.equal(posts[2].message.chunk.samples.length,28);
+  assert.equal(posts[2].message.live,true);
+  assert.equal(posts[2].message.observedAtMs,now);
   notify('wf.comma.ack',{trip:id,segment:0,next:512});  // old ack cannot skip newer data
   await settle();
   assert.equal(posts.length,3);
@@ -143,6 +148,19 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(framePosts[0].origin,gameOrigin);
   assert.equal(framePosts[0].message.chunk.trip,third);
   assert.equal(framePosts[0].message.pair,framePair);
+  const observedAt = now;
+  assert.equal(framePosts[0].message.observedAtMs,observedAt);
+  now += 400;
+  notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  assert.equal(framePosts[1].message.observedAtMs,observedAt); // retries retain the original observation time
+  now -= 100; // wall clock moved backward since last send
+  notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  assert.equal(framePosts[2].message.live,undefined);
+  assert.deepEqual(framePosts[2].message.chunk,framePosts[0].message.chunk);
+  now += 90000;
+  notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  assert.equal(framePosts[3].message.live,undefined);
+  assert.equal(framePosts[3].message.observedAtMs,undefined);
   notify('wf.comma.ack',{trip:third,segment:0,next:1},frameWindow,gameOrigin,framePair);
   await settle();
   assert.match(get('status').textContent,/received the recorded drive/);
@@ -151,5 +169,16 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(get('embedded').src,undefined);
   notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
   await settle();
-  assert.equal(framePosts.length,1);
+  assert.equal(framePosts.length,4);
+  get('embed').onclick();
+  const nextPair = new URLSearchParams(new URL(get('embedded').src).hash.slice(1)).get('pair');
+  notify('wf.comma.ready',{},frameWindow,gameOrigin,nextPair);
+  await settle();
+  assert.equal(framePosts[4].message.live,true);
+  now += 90000;
+  listeners.get('visibilitychange')();
+  await settle();
+  assert.equal(framePosts[5].message.live,undefined);
+  assert.equal(framePosts[5].message.observedAtMs,undefined);
+  assert.deepEqual(framePosts[4].message.chunk,framePosts[5].message.chunk);
 });

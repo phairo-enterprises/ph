@@ -1,15 +1,18 @@
 from collections.abc import Callable
 import time
 
+import pyray as rl
 from openpilot.cereal import log
+from openpilot.common.qrcode import make_texture
 
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigMultiParamToggle, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigDialog
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.world_trails.display import phone_pairing
+from openpilot.world_trails.display import phone_pairing, settings_parked
+from openpilot.world_trails.direct_link import join_details
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -39,22 +42,76 @@ class ExperimentalModeConfirmPage(NavScroller):
     ])
 
 
+class ParkedTrailToggle(BigParamControl):
+  def __init__(self, label: str, key: str):
+    super().__init__(label, key)
+    self.set_enabled(lambda: settings_parked(ui_state))
+
+  def _handle_mouse_release(self, mouse_pos):
+    if settings_parked(ui_state):
+      super()._handle_mouse_release(mouse_pos)
+
+
 class TrailPairingDialog(BigDialog):
   def __init__(self):
     super().__init__("pair trail phone", "")
     self._next_read_ms = 0
+    self._details = None
+    self._open_page = False
+    self._texture = None
+    self.set_click_callback(self._switch_qr)
+
+  def _release_qr(self):
+    if self._texture is not None:
+      rl.unload_texture(self._texture)
+      self._texture = None
+
+  def _switch_qr(self):
+    if self._details and settings_parked(ui_state):
+      self._open_page = not self._open_page
+      self._release_qr()
+
+  def hide_event(self):
+    self._details = None
+    self._release_qr()
+    super().hide_event()
 
   def _update_state(self):
     super()._update_state()
-    if not ui_state.is_offroad():
+    if not settings_parked(ui_state):
+      self._details = None
+      self._release_qr()
       self._card.set_value("")
       if not self.is_dismissing:
         self.dismiss()
       return
     now = time.monotonic_ns() // 1_000_000
     if now >= self._next_read_ms:
-      self._card.set_value(phone_pairing(now) or "Connect the comma and phone to the same Wi-Fi.")
+      direct = ui_state.params.get_bool("WorldTrailDirect")
+      details = join_details() if direct else None
+      if details != self._details:
+        self._open_page = False
+        self._release_qr()
+        self._details = details
+      if not details:
+        self._card.set_value("Waiting for direct Wi-Fi." if direct else
+                             phone_pairing(now) or "Connect the comma and phone to the same Wi-Fi.")
       self._next_read_ms = now + 1000
+
+  def _render(self, rect):
+    if not self._details:
+      return super()._render(rect)
+    if self._texture is None:
+      self._texture = make_texture(self._details["url" if self._open_page else "wifiQR"])
+    size = int(rect.height - 24)
+    rl.draw_texture_ex(self._texture, rl.Vector2(rect.x + 12, rect.y + 12), 0, size / self._texture.height, rl.WHITE)
+    pos = rl.Vector2(rect.x + size + 26, rect.y + rect.height * 0.25)
+    title = "Open local page" if self._open_page else "Join trail Wi-Fi"
+    rl.draw_text_ex(gui_app.font(FontWeight.BOLD), title, pos, 29, 0, rl.WHITE)
+    value = self._details["url" if self._open_page else "ssid"]
+    rl.draw_text_ex(gui_app.font(FontWeight.MEDIUM), value, rl.Vector2(pos.x, pos.y + 40), 18, 0, rl.LIGHTGRAY)
+    action = "Tap for Wi-Fi QR" if self._open_page else "Tap for browser QR"
+    rl.draw_text_ex(gui_app.font(FontWeight.MEDIUM), action, rl.Vector2(pos.x, pos.y + 78), 21, 0, rl.WHITE)
 
 
 class TogglesLayoutMici(NavScroller):
@@ -69,11 +126,13 @@ class TogglesLayoutMici(NavScroller):
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM")
     record_front = BigParamControl("record & upload cabin camera", "RecordFront", toggle_callback=restart_needed_callback)
     record_mic = BigParamControl("record & upload mic audio", "RecordAudio", toggle_callback=restart_needed_callback)
-    record_trail = BigParamControl("record & show trail", "WorldTrailRecording")
-    record_trail.set_enabled(ui_state.is_offroad)
+    record_trail = ParkedTrailToggle("record & show ball", "WorldTrailRecording")
+    show_road = ParkedTrailToggle("show predicted road", "WorldTrailPredictedRoad")
+    show_flags = ParkedTrailToggle("show drive inputs", "WorldTrailInputFlags")
+    direct_wifi = ParkedTrailToggle("direct trail Wi-Fi", "WorldTrailDirect")
     pair_trail = BigButton("pair trail phone", "World’s Fastest")
-    pair_trail.set_enabled(ui_state.is_offroad)
-    pair_trail.set_click_callback(lambda: gui_app.push_widget(TrailPairingDialog()) if ui_state.is_offroad() else None)
+    pair_trail.set_enabled(lambda: settings_parked(ui_state))
+    pair_trail.set_click_callback(lambda: gui_app.push_widget(TrailPairingDialog()) if settings_parked(ui_state) else None)
     enable_openpilot = BigParamControl("enable sunnypilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
 
     self._scroller.add_widgets([
@@ -85,6 +144,9 @@ class TogglesLayoutMici(NavScroller):
       record_front,
       record_mic,
       record_trail,
+      show_road,
+      show_flags,
+      direct_wifi,
       pair_trail,
       enable_openpilot,
     ])
@@ -98,6 +160,9 @@ class TogglesLayoutMici(NavScroller):
       ("RecordFront", record_front),
       ("RecordAudio", record_mic),
       ("WorldTrailRecording", record_trail),
+      ("WorldTrailPredictedRoad", show_road),
+      ("WorldTrailInputFlags", show_flags),
+      ("WorldTrailDirect", direct_wifi),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 

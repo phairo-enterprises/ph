@@ -85,6 +85,15 @@ def capture(sm, calibrator, to_pose, store):
         sample = path.accept(observation)
         if sample is not None:
           sample["telemetry"] = telemetry(sm["carState"], observation)
+          control_fresh = (sm.valid["carControl"] and sm.alive["carControl"] and
+                           abs(sm.logMonoTime["carControl"] - stamp) <= 250_000_000)
+          if control_fresh:
+            command = sm["carControl"]
+            accel = command.actuators.accel
+            if command.enabled and command.longActive and math.isfinite(accel) and abs(accel) <= 100:
+              # controlsd's longitudinal request. The Honda port's output gas/brake fields
+              # carry tuning factors, and acceleration sign cannot identify a physical pedal.
+              sample["telemetry"]["commandAccelMmps2"] = round(accel * 1000)
           # The renderer receives the current forecast. Persist a smaller once-per-second forecast
           # beside the matching measured pose, never as traveled route points.
           recent_model = (sm.valid["modelV2"] and sm.alive["modelV2"]
@@ -98,8 +107,8 @@ def capture(sm, calibrator, to_pose, store):
             previous_segment = path.segment
           pending.append((path.segment, sample_index, sample))
           sample_index += 1
-          history.append({key: value for key, value in sample.items() if key != "telemetry"})
-          snapshot = {"trip": trip, "segment": path.segment, "samples": list(history), "monoMs": int(now * 1000)}
+          history.append({**sample, "telemetry": {k: v for k, v in sample["telemetry"].items() if k != "preview"}})
+          snapshot = {"trip": trip, "segment": path.segment, "next": sample_index, "samples": list(history), "monoMs": int(now * 1000)}
           if recent_model:
             snapshot["preview"] = model_preview(sm["modelV2"])
           update_hud(snapshot)
@@ -125,7 +134,7 @@ def main():
       if shutil.disk_usage(DB_PATH.parent).free < FREE_RESERVE:
         raise OSError("route recorder disk reserve reached")
       with TripStore() as store:
-        services = ["deviceMotion", "extrinsicsCalibration", "carState", "modelV2"]
+        services = ["deviceMotion", "extrinsicsCalibration", "carState", "modelV2", "carControl"]
         sm = messaging.SubMaster(services, poll="deviceMotion")
         capture(sm, PoseCalibrator(), Pose.from_device_motion, store)
     except (OSError, sqlite3.Error) as error:

@@ -199,8 +199,12 @@ $("leave").onclick = () => {
   status("Live game closed. The drive is saved on the comma.");
 };
 function send() {
-  pending.sentAt = Date.now();
-  child.postMessage({type:"wf.comma.chunk", pair:nonce, ...pending.body}, gameOrigin);
+  const now = Date.now();
+  if (now < pending.observedAt || now < pending.sentAt || now - pending.observedAt > 1500) pending.expired = true;
+  pending.sentAt = now;
+  const {live, ...archive} = pending.body;
+  const motion = live === true && !pending.expired ? {live:true, observedAtMs:pending.observedAt} : {};
+  child.postMessage({type:"wf.comma.chunk", pair:nonce, ...archive, ...motion}, gameOrigin);
 }
 addEventListener("message", event => {
   const m = event.data;
@@ -255,15 +259,16 @@ async function tick() {
       return;
     }
     if (pending) {
-      if (Date.now() - pending.sentAt >= 3000) send();
+      const sinceSend = Date.now() - pending.sentAt;
+      if (sinceSend < 0 || sinceSend >= 3000) send();
       return;
     }
     const span = run.segments.find(s => (delivered.get(s.segment) || 0) < s.count);
     if (!span) { status("Game has received the recorded drive. Waiting for new motion."); return; }
-    const windowWhenRequested = child;
+    const windowWhenRequested = child, observedAt = Date.now();
     const body = await api(chunkURL(span.segment, delivered.get(span.segment) || 0));
     if (windowWhenRequested !== child || body.chunk.trip !== picked || !ready) return;
-    pending = {body};
+    pending = {body, observedAt};
     send();
     status("Transferring the drive to World’s Fastest…");
   } catch (e) { status(e.message); }

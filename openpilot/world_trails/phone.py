@@ -10,19 +10,22 @@ import secrets
 import sqlite3
 import threading
 import time
+import zipfile
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from openpilot.local_remote.controller import wifi_ipv4
+from openpilot.world_trails.live_feed import TRIP_ID, fresh_frame, live_reply
+from openpilot.world_trails.offline_site import OfflineSite, SITE_ZIP
 
 PORT = 12783
 PREFIX = "/wf-trails/"
 PAIR_FILE = Path("/dev/shm/wf-comma-pair.json")
 HUD_FILE = Path("/dev/shm/wf-comma-trail.json")
 WIFI_RANGES = tuple(ipaddress.IPv4Network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-TRIP_ID = re.compile(r"^[a-f0-9]{32}$")
+DIRECT_SUBNET = ipaddress.IPv4Network("192.168.66.0/24")
 
 
 def private_wifi(address):
@@ -45,33 +48,44 @@ def write_pair_file(path, server):
     temp.unlink(missing_ok=True)
 
 
-def current_preview(trip, segment, last_time):
+def active_direct_interface(address):
+  from openpilot.world_trails.direct_link import direct_active
+  return direct_active(address)
+
+
+def direct_peer(peer):
   try:
-    if HUD_FILE.stat().st_size > 128_000:
-      return None
-    snapshot = json.loads(HUD_FILE.read_bytes())
-    if (snapshot.get("trip") == trip and snapshot.get("segment") == segment and
-        0 <= time.monotonic_ns() // 1_000_000 - snapshot["monoMs"] <= 2500 and
-        snapshot["samples"][-1]["tMs"] == last_time):
-      return snapshot.get("preview")
-  except (OSError, ValueError, TypeError, IndexError, KeyError):
-    pass
-  return None
+    addr = ipaddress.IPv4Address(peer)
+    return addr in DIRECT_SUBNET and addr not in (DIRECT_SUBNET.network_address, DIRECT_SUBNET.broadcast_address)
+  except ipaddress.AddressValueError:
+    return False
 
 
 class PhoneServer(ThreadingHTTPServer):
   daemon_threads = True
 
-  def __init__(self, address, db_path, read_db, port=PORT):
+  def __init__(self, address, db_path, read_db, port=PORT, *, direct=False, site_zip=SITE_ZIP):
+    self.direct = direct
+    self.retired = threading.Event()
+    self.site = None
+    if direct:
+      try:
+        self.site = OfflineSite(site_zip)
+      except (OSError, zipfile.BadZipFile):
+        pass
     self.read_db = read_db
     self.db_path = db_path
     self.page = Path(__file__).with_name("phone.html").read_bytes()
     self.code = base64.b32encode(secrets.token_bytes(8)).decode("ascii")[:12]
     self.session_token = secrets.token_urlsafe(32)
-    self.slots = threading.BoundedSemaphore(6)
+    self.slots = threading.BoundedSemaphore(16)
     super().__init__((address, port), PhoneHandler)
     self.host = f"{address}:{self.server_port}"
     self.origin = "http://" + self.host
+
+  def shutdown(self):
+    self.retired.set()
+    super().shutdown()
 
   def process_request(self, request, client_address):
     if not self.slots.acquire(blocking=False):
@@ -92,6 +106,10 @@ class PhoneServer(ThreadingHTTPServer):
 
 
 class PhoneHandler(BaseHTTPRequestHandler):
+  # The foreground game reuses a Wi-Fi connection for its small live-pose reads.
+  protocol_version = "HTTP/1.1"
+  disable_nagle_algorithm = True
+
   def log_message(self, *args):
     pass  # Do not record client addresses, local run IDs, or request headers.
 
@@ -99,11 +117,12 @@ class PhoneHandler(BaseHTTPRequestHandler):
     self.send_response(status)
     self.send_header("Content-Type", kind)
     self.send_header("Cache-Control", "no-store")
-    self.send_header("Referrer-Policy", "no-referrer")
     self.send_header("X-Content-Type-Options", "nosniff")
-    self.send_header("X-Frame-Options", "DENY")
-    self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                     "connect-src 'self'; frame-src https://backupstrats.com; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+    if kind.startswith("text/html"):
+      self.send_header("Referrer-Policy", "no-referrer")
+      self.send_header("X-Frame-Options", "DENY")
+      self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                       "connect-src 'self'; frame-src https://backupstrats.com; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 
   def reply(self, status, payload, kind="application/json", cookie=False):
     body = payload if isinstance(payload, bytes) else json.dumps(payload, separators=(",", ":")).encode()
@@ -124,22 +143,40 @@ class PhoneHandler(BaseHTTPRequestHandler):
       return False
 
   def do_GET(self):
+    if self.server.retired.is_set():
+      self.close_connection = True
+      return self.reply(503, {"error": "Wi-Fi changed. Reconnect to the current comma address."})
     source = self.headers.get("Origin")
     if self.headers.get("Host") != self.server.host or (source is not None and source != self.server.origin):
       return self.reply(403, {"error": "Use the Wi-Fi address on the comma."})
     try:
       parts = urlsplit(self.path)
-      if parts.scheme or parts.netloc or len(parts.query) > 256:
+      if parts.scheme or parts.netloc or len(parts.query) > 4096:
         return self.reply(400, {"error": "Invalid URL."})
       path = parts.path
+      if self.server.direct and not path.startswith(PREFIX):
+        if not self.server.site:
+          return self.reply(503, {"error": "The offline game release is missing from this build."})
+        return self.server.site.serve(self, path)
       if path in ("/", PREFIX):
         return self.reply(200, self.server.page, "text/html; charset=utf-8")
+      # The physical QR grants access on this device's unique WPA profile. Recheck
+      # the actual active interface plus the peer before every direct data read.
+      # Ordinary Wi-Fi retains the parked code and its separate session cookie.
+      if self.server.direct and not (direct_peer(self.client_address[0]) and
+                                     active_direct_interface(self.server.server_address[0])):
+        return self.reply(403, {"error": "Join the dedicated comma Wi-Fi network."})
+      if path == PREFIX + "live":
+        if not self.server.direct:
+          return self.reply(403, {"error": "Join the dedicated comma Wi-Fi network."})
+        query = parse_qs(parts.query, max_num_fields=4, keep_blank_values=True)
+        return self.reply(200, live_reply(query, HUD_FILE))
       if path == PREFIX + "pair":
         value = self.headers.get("X-Trail-Code", "").strip().upper().replace("-", "")
         if not hmac.compare_digest(value.encode(), self.server.code.encode()):
           return self.reply(403, {"error": "Check the code displayed on the comma."})
         return self.reply(200, {"paired": True}, cookie=True)
-      if not self.paired():
+      if not self.server.direct and not self.paired():
         return self.reply(401, {"error": "Pair with the current code displayed on the comma."})
       query = parse_qs(parts.query, max_num_fields=4)
       with contextlib.closing(self.server.read_db(self.server.db_path)) as store:
@@ -159,7 +196,12 @@ class PhoneHandler(BaseHTTPRequestHandler):
           result = {"chunk": chunk}
           if chunk["samples"]:
             last = chunk["samples"][-1]
-            preview = current_preview(trip, segment, last["tMs"]) or last.get("telemetry", {}).get("preview")
+            frame = fresh_frame(HUD_FILE)
+            matched = (frame and frame["trip"] == trip and frame["segment"] == segment
+                       and frame["samples"][-1].get("tMs") == last["tMs"])
+            if matched:
+              result["live"] = True
+            preview = (frame.get("preview") if matched else None) or last.get("telemetry", {}).get("preview")
             if preview is not None:
               result["preview"] = preview
           return self.reply(200, result)
@@ -181,6 +223,9 @@ class PhoneHandler(BaseHTTPRequestHandler):
     if not run:
       return self.reply(404, {"error": "Recording unavailable."})
     self.headers_for(200, "application/json")
+    # Download size is intentionally unknown until the final chunk is streamed.
+    self.close_connection = True
+    self.send_header("Connection", "close")
     self.send_header("Content-Disposition", f'attachment; filename="wf-trail-{trip}.json"')
     self.end_headers()
     self.wfile.write(b'{"schema":"wf.comma.archive.v1","chunks":[')
@@ -189,6 +234,8 @@ class PhoneHandler(BaseHTTPRequestHandler):
       for span in run["segments"]:
         start = 0
         while start < span["count"]:
+          if self.server.retired.is_set():
+            return
           chunk = store.chunk(trip, span["segment"], start, min(512, span["count"] - start))
           if not chunk or not chunk["samples"]:
             return  # Truncated download intentionally fails JSON parsing.
@@ -214,14 +261,15 @@ def serve_phone(db_path):
   try:
     while True:
       address = wifi_ipv4()
-      if server and address != server.server_address[0]:
+      direct = bool(address and active_direct_interface(address))
+      if server and (address != server.server_address[0] or direct != server.direct):
         PAIR_FILE.unlink(missing_ok=True)
         server.shutdown()
         server.server_close()
         server = None
       if server is None and private_wifi(address):
         try:
-          server = PhoneServer(address, db_path, reader)
+          server = PhoneServer(address, db_path, reader, direct=direct)
           threading.Thread(target=server.serve_forever, daemon=True).start()
         except OSError:
           server = None

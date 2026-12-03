@@ -214,14 +214,15 @@ class AugmentedRoadView(CameraView):
       int(self._content_rect.height)
     )
 
-    # Only replace the road background when the recorder has a fresh pose.
-    # Native alerts, driver monitoring and HUD are composited below in both modes.
-    if not (ui_state.world_trail_recording and self._world_trail_view.draw(self._content_rect, ui_state.started_time)):
+    # Motion availability only changes what the ball view can display. The parked
+    # mode setting alone selects the camera. Both modes share the native alert stack.
+    if ui_state.world_trail_recording:
+      self._world_trail_view.draw(self._content_rect, ui_state.started_time,
+                                 ui_state.world_trail_predicted_road, ui_state.world_trail_input_flags)
+    else:
       super()._render(self._content_rect)
       self._model_renderer.render(self._content_rect)
-
-    # Fade out bottom of overlays for looks
-    rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+      rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
 

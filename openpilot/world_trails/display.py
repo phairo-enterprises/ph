@@ -2,10 +2,10 @@
 
 import ipaddress
 import json
-import math
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,7 +56,7 @@ Point = tuple[float, float]
 
 @dataclass(frozen=True)
 class RoadLines:
-  trail: list[Point]
+  flags: list[str]
   path: list[Point]
   lanes: list[list[Point]]
 
@@ -93,17 +93,40 @@ def road_lines(now_ms: int, started_ms: int, path: Path = TRAIL_SNAPSHOT) -> Roa
     return None
   try:
     current = samples[-1]
-    origin = [_bounded_int(current[k]) for k in ("xMm", "yMm", "zMm")]
-    yaw = _bounded_int(current["yawMrad"]) / 1000
-    c, s = math.cos(yaw), math.sin(yaw)
-    trail = []
-    for sample in samples:
-      dx, dy, dz = (_bounded_int(sample[k]) - base for k, base in zip(("xMm", "yMm", "zMm"), origin, strict=True))
-      trail.append(_project(c * dx + s * dy, -s * dx + c * dy, dz))
+    for key in ("xMm", "yMm", "zMm", "yawMrad"):
+      _bounded_int(current[key])
+    signals = current.get("telemetry", {})
+    flags = []
+    if signals.get("gasPressed") is True:
+      flags.append("Gas pedal")
+    if signals.get("brakePressed") is True:
+      flags.append("Brake pedal")
+    command = signals.get("commandAccelMmps2")
+    if type(command) is int and abs(command) <= 100000 and command != 0:
+      flags.append("Accel request" if command > 0 else "Decel request")
+    speed = signals.get("speedMmps")
+    if type(speed) is int and -150000 <= speed < 0:
+      flags.append("Reversing")
     preview = data.get("preview") or {}
     lanes = preview.get("lanes", [])
     if not isinstance(lanes, list) or len(lanes) > 4:
       return None
-    return RoadLines(trail, _preview_line(preview.get("path", [])), [_preview_line(line) for line in lanes])
+    return RoadLines(flags, _preview_line(preview.get("path", [])), [_preview_line(line) for line in lanes])
   except (AttributeError, KeyError, TypeError, ValueError):
     return None
+
+
+def settings_parked(ui) -> bool:
+  # An ignition-off bench has no CAN stream. With ignition on, a traffic stop,
+  # neutral gear or a missing/stale signal must not unlock setup.
+  if not ui.started and not ui.ignition:
+    return True
+  sm = ui.sm
+  if not (sm.alive["carState"] and sm.valid["carState"] and sm.alive["carControl"] and sm.valid["carControl"]):
+    return False
+  now = time.monotonic()
+  if any(not 0 <= now - sm.recv_time[service] <= 0.25 for service in ("carState", "carControl")):
+    return False
+  car, control = sm["carState"], sm["carControl"]
+  return (car.canValid and not car.canTimeout and car.standstill and str(car.gearShifter) == "park"
+          and abs(car.vEgo) < 0.05 and not control.enabled and not control.latActive and not control.longActive)

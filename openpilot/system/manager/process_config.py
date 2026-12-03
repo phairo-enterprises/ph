@@ -116,6 +116,7 @@ procs = [
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
   PythonProcess("worldtraild", "openpilot.world_trails.recorder", world_trail_recording, enabled=COMMA_HARDWARE),
+  PythonProcess("worldtrailwifi", "openpilot.world_trails.direct_link", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("worldtrailphone", "openpilot.world_trails.phone", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
 

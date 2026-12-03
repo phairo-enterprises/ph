@@ -93,7 +93,8 @@ class CaptureTests(unittest.TestCase):
     line = NS(x=[1, 2], y=[.2, .3], z=[0, -.5])
     cal = NS(rpyCalib=[0, 0, 0])
     motion = NS(timestamp=ns, inputsOK=True, sensorsOK=True, posenetOK=True, orientationNED=NS(valid=True))
-    source = {"modelV2": NS(position=line, laneLines=[line], laneLineProbs=[1.]), "carState": car(), "deviceMotion": motion,
+    control = NS(enabled=True, longActive=True, actuators=NS(accel=-1.25))
+    source = {"carControl": control, "modelV2": NS(position=line, laneLines=[line], laneLineProbs=[1.]), "carState": car(), "deviceMotion": motion,
               "extrinsicsCalibration": cal}
     class Stream(dict):
       def __init__(self):
@@ -106,6 +107,10 @@ class CaptureTests(unittest.TestCase):
         motion.timestamp = ns + self.count * 250_000_000
         motion.inputsOK = self.count != 5
         self.logMonoTime = dict.fromkeys(self, motion.timestamp)
+        self.valid["carControl"] = self.count != 1
+        control.longActive = self.count != 2
+        if self.count == 3:
+          self.logMonoTime["carControl"] = motion.timestamp - 500_000_000
         self.count += 1
       def all_alive(self, keys):
         return True
@@ -129,6 +134,9 @@ class CaptureTests(unittest.TestCase):
           self.assertEqual([s["xMm"] for s in samples], [0, 2500, 5000, 7500, 10000])
           self.assertEqual(samples[-1]["telemetry"]["speedMmps"], 10000)
           self.assertFalse(any(k in json.dumps(data) for k in ("latitude", "longitude", "image", "camera")))
+        first = st.chunk(trip["trip"], 0, 0)["samples"]
+        self.assertEqual(first[0]["telemetry"]["commandAccelMmps2"], -1250)
+        self.assertTrue(all("commandAccelMmps2" not in x["telemetry"] for x in first[1:4]))
         self.assertEqual([s["tMs"] for s in st.chunk(trip["trip"], 0, 0)["samples"] if "preview" in s["telemetry"]], [0, 1000])
 
 
