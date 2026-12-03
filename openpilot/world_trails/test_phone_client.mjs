@@ -10,7 +10,7 @@ const gameOrigin = 'https://backupstrats.com';
 const id = '1234567890abcdef1234567890abcdef';
 
 test('offline plot and exact-origin handoff survive a suspended tab, lost acknowledgement and duplicate', async () => {
-  let now = 1000, count = 513, extraRuns = [];
+  let now = 1000, count = 0, extraRuns = [];
   const second = 'c'.repeat(32), third = 'd'.repeat(32);
   const posts = [], strokes = [], fills = [], starts = [], elements = new Map(), listeners = new Map();
   const child = {closed:false, postMessage(message, origin) { posts.push({message,origin}); }};
@@ -35,7 +35,7 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   function fetch(url) {
     const u = new URL(url,deviceOrigin);
     let data;
-    if (u.pathname === '/wf-trails/runs') data = {runs:[...extraRuns,{trip:id,segments:[{segment:0,count}]}],more:false};
+    if (u.pathname === '/wf-trails/runs') data = {runs:count ? [...extraRuns,{trip:id,segments:[{segment:0,count}]}] : [],more:false};
     else if (u.pathname === '/wf-trails/chunk') {
       const start = Number(u.searchParams.get('start')); starts.push(start);
       const trip = u.searchParams.get('trip');
@@ -56,10 +56,8 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   vm.runInContext(script,app);
   const settle = () => new Promise(resolve=>setImmediate(resolve));
   await settle();
-  assert.ok(strokes.includes('#ffa956'), 'driven trail drawn without internet');
-  assert.ok(strokes.includes('#71d3f8') && strokes.includes('#7fabc4'), 'future path and lanes drawn');
-  assert.ok(fills.includes('#ceeb7c'), 'vehicle marker drawn');
-  assert.match(html,/canvas\{display:block;width:100%;height:auto;/);
+  assert.equal(get('game').disabled, false, 'prepare the phone while parked before the first drive');
+  assert.equal(get('embed').disabled, false);
   assert.equal(posts.length, 0);
   get('game').onclick();
   const pair = new URLSearchParams(opened.hash.slice(1)).get('pair');
@@ -74,6 +72,14 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(posts.length,0);
   notify('wf.comma.ready');
   await settle();
+  assert.equal(posts.length,0, 'wait for the first motion without a second connection gesture');
+  count = 513;
+  now += 2100;
+  await vm.runInContext('tick()',app);
+  assert.ok(strokes.includes('#ffa956'), 'driven trail drawn without internet');
+  assert.ok(strokes.includes('#71d3f8') && strokes.includes('#7fabc4'), 'future path and lanes drawn');
+  assert.ok(fills.includes('#ceeb7c'), 'vehicle marker drawn');
+  assert.match(html,/canvas\{display:block;width:100%;height:auto;/);
   assert.equal(posts.length,1);
   assert.equal(posts[0].origin,gameOrigin);
   assert.equal(posts[0].message.chunk.start,0);

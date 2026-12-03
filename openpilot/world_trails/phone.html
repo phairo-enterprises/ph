@@ -91,7 +91,7 @@ function pick(trip, keepConnection = false) {
   }
   $("save").hidden = !picked;
   $("save").href = base + "archive?trip=" + picked;
-  $("game").disabled = $("embed").disabled = !picked;
+  $("game").disabled = $("embed").disabled = !paired || (!picked && !followLatest);
 }
 async function refreshList() {
   const generation = listGeneration;
@@ -167,7 +167,7 @@ function draw(samples, preview) {
   ctx.beginPath(); ctx.moveTo(300,151); ctx.lineTo(306,166);ctx.lineTo(294,166);ctx.fill();
 }
 function openGame(embedded) {
-  if (!picked) return;
+  if (!paired || (!picked && !followLatest)) return;
   error = "";
   ready = false;
   delivered = new Map();
