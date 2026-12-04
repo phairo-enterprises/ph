@@ -2,8 +2,8 @@
 import re
 import time
 
-from openpilot.world_trails.display import TRAIL_SNAPSHOT, _read_snapshot
-from openpilot.world_trails.storage import SAMPLE_KEYS
+from .display import TRAIL_SNAPSHOT, _read_snapshot
+from .storage import SAMPLE_KEYS
 
 TRIP_ID = re.compile(r"^[a-f0-9]{32}$")
 
@@ -47,13 +47,20 @@ def live_reply(query, path=TRAIL_SNAPSHOT):
   if offset == end:
     return state
   try:
-    rows = [{k: row[k] for k in SAMPLE_KEYS} for row in samples[offset-end:]]
+    rows = []
+    controls = {"speedMmps", "steeringMdeg", "gear", "standstill", "pitchMrad", "poseSource",
+                "headingKnown", "verticalKnown", "gnss", "wheelbaseMm", "steerRatioMilli"}
+    for row in samples[offset-end:]:
+      record = {key: row[key] for key in SAMPLE_KEYS}
+      telemetry = row.get("telemetry")
+      if isinstance(telemetry, dict):
+        values = {k: v for k, v in telemetry.items() if k in controls or (details == "1" and k != "preview")}
+        if values:
+          record["telemetry"] = values
+      rows.append(record)
   except (KeyError, TypeError):
     return {"schema": "wf.comma.live.v1", "state": "waiting"}
   if details == "1":
-    telemetry = samples[-1].get("telemetry")
-    if isinstance(telemetry, dict):
-      rows[-1]["telemetry"] = {key: val for key, val in telemetry.items() if key != "preview"}
     if frame.get("preview"):
       state["preview"] = frame["preview"]
   state["chunk"] = {"schema": "wf.comma.trail.v1", "trip": frame["trip"], "segment": frame["segment"],

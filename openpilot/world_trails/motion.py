@@ -100,4 +100,17 @@ def model_preview(model, max_points=64):
       line_points = points(line)
       if line_points:
         lanes.append(line_points)
-  return {"path": points(model.position), "lanes": lanes}
+  preview = {"path": points(model.position), "lanes": lanes}
+  edges = []
+  # The stock on-road renderer fades a road edge to zero at a standard
+  # deviation of one metre. Keep its visible model geometry in the same frame.
+  for line, std in zip(getattr(model, "roadEdges", ()), getattr(model, "roadEdgeStds", ())):
+    if len(edges) == 2:
+      break
+    if math.isfinite(std) and 0 <= std < 1:
+      edge = points(line)
+      if edge:
+        edges.append(edge)
+  if edges:
+    preview["edges"] = edges
+  return preview

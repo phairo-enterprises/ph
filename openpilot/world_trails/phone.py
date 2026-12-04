@@ -16,7 +16,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from openpilot.local_remote.controller import wifi_ipv4
 from openpilot.world_trails.live_feed import TRIP_ID, fresh_frame, live_reply
 from openpilot.world_trails.offline_site import OfflineSite, SITE_ZIP
 
@@ -64,8 +63,9 @@ def direct_peer(peer):
 class PhoneServer(ThreadingHTTPServer):
   daemon_threads = True
 
-  def __init__(self, address, db_path, read_db, port=PORT, *, direct=False, site_zip=SITE_ZIP):
+  def __init__(self, address, db_path, read_db, port=PORT, *, direct=False, site_zip=SITE_ZIP, hud_path=None):
     self.direct = direct
+    self.hud_path = hud_path
     self.retired = threading.Event()
     self.site = None
     if direct:
@@ -86,6 +86,9 @@ class PhoneServer(ThreadingHTTPServer):
   def shutdown(self):
     self.retired.set()
     super().shutdown()
+
+  def direct_peer_allowed(self, peer):
+    return direct_peer(peer) and active_direct_interface(self.server_address[0])
 
   def process_request(self, request, client_address):
     if not self.slots.acquire(blocking=False):
@@ -163,14 +166,13 @@ class PhoneHandler(BaseHTTPRequestHandler):
       # The physical QR grants access on this device's unique WPA profile. Recheck
       # the actual active interface plus the peer before every direct data read.
       # Ordinary Wi-Fi retains the parked code and its separate session cookie.
-      if self.server.direct and not (direct_peer(self.client_address[0]) and
-                                     active_direct_interface(self.server.server_address[0])):
+      if self.server.direct and not self.server.direct_peer_allowed(self.client_address[0]):
         return self.reply(403, {"error": "Join the dedicated comma Wi-Fi network."})
       if path == PREFIX + "live":
         if not self.server.direct:
           return self.reply(403, {"error": "Join the dedicated comma Wi-Fi network."})
         query = parse_qs(parts.query, max_num_fields=4, keep_blank_values=True)
-        return self.reply(200, live_reply(query, HUD_FILE))
+        return self.reply(200, live_reply(query, self.server.hud_path or HUD_FILE))
       if path == PREFIX + "pair":
         value = self.headers.get("X-Trail-Code", "").strip().upper().replace("-", "")
         if not hmac.compare_digest(value.encode(), self.server.code.encode()):
@@ -196,7 +198,7 @@ class PhoneHandler(BaseHTTPRequestHandler):
           result = {"chunk": chunk}
           if chunk["samples"]:
             last = chunk["samples"][-1]
-            frame = fresh_frame(HUD_FILE)
+            frame = fresh_frame(self.server.hud_path or HUD_FILE)
             matched = (frame and frame["trip"] == trip and frame["segment"] == segment
                        and frame["samples"][-1].get("tMs") == last["tMs"])
             if matched:
@@ -255,6 +257,7 @@ def integer(query, key, default):
 
 
 def serve_phone(db_path):
+  from openpilot.local_remote.controller import wifi_ipv4
   from openpilot.world_trails.storage import reader
   server = None
   PAIR_FILE.unlink(missing_ok=True)

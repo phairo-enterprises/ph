@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 import math
 from pathlib import Path
 import sqlite3
@@ -59,7 +60,7 @@ class CaptureTests(unittest.TestCase):
   def test_storage_restart_reader_migration_and_transaction(self):
     with tempfile.TemporaryDirectory() as tmp:
       filename = Path(tmp) / "old.sqlite3"
-      with sqlite3.connect(filename) as db:
+      with closing(sqlite3.connect(filename)) as db:
         db.executescript("""
           CREATE TABLE segments(id INTEGER PRIMARY KEY,trip TEXT,segment INTEGER,count INTEGER, UNIQUE(trip,segment));
           CREATE TABLE samples(owner INTEGER,idx INTEGER,t INTEGER,x INTEGER,y INTEGER,z INTEGER,yaw INTEGER,PRIMARY KEY(owner,idx));
@@ -95,7 +96,8 @@ class CaptureTests(unittest.TestCase):
     motion = NS(timestamp=ns, inputsOK=True, sensorsOK=True, posenetOK=True, orientationNED=NS(valid=True))
     control = NS(enabled=True, longActive=True, actuators=NS(accel=-1.25))
     source = {"carControl": control, "modelV2": NS(position=line, laneLines=[line], laneLineProbs=[1.]), "carState": car(), "deviceMotion": motion,
-              "extrinsicsCalibration": cal}
+              "extrinsicsCalibration": cal, "carParams": NS(brand="honda", carFingerprint="HONDA_ACCORD_11G",
+                                                           wheelbase=0, steerRatio=0)}
     class Stream(dict):
       def __init__(self):
         super().__init__(source)
