@@ -37,6 +37,12 @@ Samples store elapsed milliseconds, XYZ millimetres and heading milliradians at 
 
 The device retains route samples in `/data/world_trails/routes.sqlite3` across restarts. Committed samples are durable independent of the phone. A sudden power loss can lose the current uncommitted batch (normally up to one second). Capture pauses when free space reaches its 2 GiB reserve. Recording resumes with a new drive once space is available. The Wi-Fi browser transfers bounded chunks, and the public page acknowledges received sample indices after local storage succeeds. Absolute map placement requires separate reference information.
 
-The direct phone release is World’s Fastest Build `c35f7f507c48`. The embedded `openpilot/world_trails/offline-site.zip` has SHA-256 `e96e772ce76056493f795e5bf3183a52f86097db735c0eb468f63bb358c82ed3`. From the matching website release, `node tools/build-map-stream.mjs --check` verifies the public release, and `python3 tools/package-comma-game.py offline-site.zip` reproduces the device bundle.
+### MAX driving replays
+
+The browser measures the drive in the segment’s forward, right and up coordinates. A background worker fits a vehicle movement component and virtual controls to the measured path. It checks horizontal position, elevation and heading at each observation. The component and its timed controls reproduce the drive between observations, including during turns, acceleration and reverse. The phone can resume fitting from its last confirmed archive offset while the live avatar continues following the car.
+
+Open **Driving trails** and select a saved segment to replay. **Movement fit** shows the measured and replayed displacement from the segment start and the endpoint error. **Export selected drive** produces a SHA-256-sealed MAX replay that can be imported on another browser. **Download original capture** retrieves the device’s sensor archive for later fitting.
+
+The direct phone release is World’s Fastest Build `3614c3eea1bc`. The embedded `openpilot/world_trails/offline-site.zip` has SHA-256 `42b616f9f31da748ad609351c60ce10d6c93f750db20b106b2e201df81a20173`. From the matching website release, `node tools/build-map-stream.mjs --check` verifies the public release, and `python3 tools/package-comma-game.py offline-site.zip` reproduces the device bundle.
 
 From the repository root, run `python3 -m unittest discover -s openpilot/world_trails -p 'test_*.py'` and `node --test openpilot/world_trails/test_phone_client.mjs` for the component and protocol regressions. Physical boot, alert layering, parked pairing, actual car signals, and phone-to-game operation on the architect’s hardware still require observation.
