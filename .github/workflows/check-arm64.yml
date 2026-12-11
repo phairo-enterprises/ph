@@ -2,6 +2,7 @@ name: Comma 4 native build
 on:
   push:
     branches: [verify/comma4-arm64-ci-1211]
+    paths-ignore: ["bench/**", ".github/workflows/bench.yml"]
 permissions:
   contents: read
 env:

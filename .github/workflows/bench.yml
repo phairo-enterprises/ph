@@ -1,0 +1,19 @@
+name: Comma 4 offline installer tests
+on:
+  push:
+    branches: [verify/comma4-arm64-ci-1211]
+    paths: ["bench/**", ".github/workflows/bench.yml"]
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the original AGNOS 19.7 filesystem
+        run: bash agnos.sh
+      - name: Test interrupted installs on synthetic repositories without device access
+        run: sudo unshare --mount --pid --fork --net --propagation private bash bench/isolated.sh
