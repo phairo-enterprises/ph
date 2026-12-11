@@ -85,7 +85,8 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   function fetch(url) {
     const u = new URL(url,deviceOrigin);
     let data;
-    if (u.pathname === '/wf-trails/runs') data = {runs:count ? [...extraRuns,{trip:id,segments:[{segment:0,count}]}] : [],more:false};
+    if (u.pathname === '/wf-trails/capabilities') data = {schema:'wf.comma.capabilities.v1',chunk:{schema:'wf.comma.trail.v1'}};
+    else if (u.pathname === '/wf-trails/runs') data = {runs:count ? [...extraRuns,{trip:id,segments:[{segment:0,count}]}] : [],more:false};
     else if (u.pathname === '/wf-trails/chunk') {
       const start = Number(u.searchParams.get('start')); starts.push(start);
       const trip = u.searchParams.get('trip');
@@ -202,13 +203,16 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(framePosts[0].message.observedAtMs,observedAt);
   now += 400;
   notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  await settle();
   assert.equal(framePosts[1].message.observedAtMs,observedAt); // retries retain the original observation time
   now -= 100; // wall clock moved backward since last send
   notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  await settle();
   assert.equal(framePosts[2].message.live,undefined);
   assert.deepEqual(framePosts[2].message.chunk,framePosts[0].message.chunk);
   now += 90000;
   notify('wf.comma.ready',{},frameWindow,gameOrigin,framePair);
+  await settle();
   assert.equal(framePosts[3].message.live,undefined);
   assert.equal(framePosts[3].message.observedAtMs,undefined);
   notify('wf.comma.ack',{trip:third,segment:0,next:1},frameWindow,gameOrigin,framePair);
@@ -231,4 +235,69 @@ test('offline plot and exact-origin handoff survive a suspended tab, lost acknow
   assert.equal(framePosts[5].message.live,undefined);
   assert.equal(framePosts[5].message.observedAtMs,undefined);
   assert.deepEqual(framePosts[4].message.chunk,framePosts[5].message.chunk);
+});
+
+test('retry rechecks authorization, resumes after receiver recovery and discards superseded requests', async () => {
+  for (const result of [200,401,403,503,'replaced','unsupported']) {
+    const posts=[],elements=new Map(),reads=[];
+    const child={closed:false,postMessage(data){posts.push(data);}};
+    const ctx={clearRect(){},beginPath(){},moveTo(){},lineTo(){},fill(){},stroke(){}};
+    function get(name) {
+      if (!elements.has(name)) elements.set(name,{hidden:true,getContext:()=>ctx,replaceChildren(){}});
+      return elements.get(name);
+    }
+    let opened, message, complete;
+    const auth = new Promise(resolve=>{complete=resolve;});
+    async function fetch(url, options) {
+      const path=new URL(url,deviceOrigin);
+      reads.push(path.pathname);
+      assert.equal(options.redirect,'error');
+      assert.equal(options.mode,'same-origin');
+      if (path.pathname==='/wf-trails/capabilities') return auth;
+      if (path.pathname==='/wf-trails/runs')
+        return {status:200,ok:true,json:async()=>({runs:[{trip:id,segments:[{segment:0,count:513}]}],more:false})};
+      assert.equal(path.pathname,'/wf-trails/chunk');
+      const start=Number(path.searchParams.get('start'));
+      return {status:200,ok:true,json:async()=>({chunk:{trip:id,segment:0,start,schema:'wf.comma.trail.v1',
+        samples:Array.from({length:Math.min(512,513-start)},(_,i)=>({xMm:i,yMm:0,zMm:0,yawMrad:0,tMs:250*(start+i)}))}})};
+    }
+    const app=vm.createContext({document:{getElementById:get},Option:class {},URL,URLSearchParams,Uint8Array,
+      location:{origin:deviceOrigin},fetch,crypto:{getRandomValues(a){a.fill(3);return a;}},
+      window:{open(url){opened=new URL(url);return child;}},setInterval(){},
+      addEventListener(name,fn){if(name==='message')message=fn;}});
+    vm.runInContext(script,app);
+    const settle=()=>new Promise(resolve=>setImmediate(resolve));
+    await settle();
+    get('game').onclick();
+    const pair=new URLSearchParams(opened.hash.slice(1)).get('pair');
+    const notify=(type,fields={})=>message({origin:gameOrigin,source:child,data:{type,pair,...fields}});
+    notify('wf.comma.ready');
+    await settle();
+    assert.equal(posts.length,1);
+    notify('wf.comma.error',{message:'Fitting paused'});
+    notify('wf.comma.ready');
+    notify('wf.comma.ready');
+    assert.equal(posts.length,1,'no resend before authorization');
+    assert.equal(reads.filter(path=>path==='/wf-trails/capabilities').length,1);
+    if (result==='replaced') get('game').onclick();
+    const code=typeof result==='number'?result:200;
+    complete({status:code,ok:code===200,json:async()=>({error:'Access expired',
+      schema:result==='unsupported'?'wf.comma.capabilities.v2':'wf.comma.capabilities.v1',chunk:{schema:'wf.comma.trail.v1'}})});
+    await settle();
+    if (result===200) {
+      assert.equal(posts.length,2);
+      assert.deepEqual(posts[1],posts[0]);
+      notify('wf.comma.ack',{trip:id,segment:0,next:512});
+      await settle();
+      assert.equal(posts[2].chunk.start,512);
+    } else {
+      assert.equal(posts.length,1);
+      if (code!==200) {
+        notify('wf.comma.ready');
+        await settle();
+        assert.equal(posts.length,1);
+        assert.equal(get('pairing').hidden,false);
+      }
+    }
+  }
 });
