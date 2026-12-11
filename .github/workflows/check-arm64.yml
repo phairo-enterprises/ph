@@ -1,0 +1,37 @@
+name: Comma 4 native build
+on:
+  push:
+    branches: [verify/comma4-arm64-ci-1211]
+permissions:
+  contents: read
+env:
+  PIN: fb39f2101a2ea104d1ba5dca5f95bfa91fad9bf7
+  SOURCE_BRANCH: verify/comma4-fb39f21
+  MAX_ZIP: 6d01caa7d9f742cb2e5e4dc426a606755581b8f2a6236567b69047b99bd769bc
+jobs:
+  agnos:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify downloaded application and materialize models
+        run: bash download.sh | tee download.log
+        shell: bash
+      - name: Verify and unpack AGNOS 19.7 system
+        run: bash agnos.sh
+      - name: Compile in isolated AGNOS and inspect outputs
+        run: sudo unshare --mount --propagation private bash mount.sh app
+      - name: Verify source identity again
+        run: |
+          test "$(git -c safe.directory="$PWD/source" -C source rev-parse HEAD)" = "$PIN"
+          sha256sum -c <<<"$MAX_ZIP  source/openpilot/world_trails/offline-site.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-agnos-arm64
+          path: |
+            artifacts/
+            download.log
+          retention-days: 14
