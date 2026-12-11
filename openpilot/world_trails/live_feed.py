@@ -31,7 +31,7 @@ def live_reply(query, path=TRAIL_SNAPSHOT):
     trip = query["trip"][0]
     if not TRIP_ID.fullmatch(trip) or any(not re.fullmatch(r"[0-9]{1,10}", query[k][0]) for k in ("segment", "next")):
       raise ValueError("Invalid live cursor")
-  state = {"schema": "wf.comma.live.v1", "state": "waiting"}
+  state: dict[str, object] = {"schema": "wf.comma.live.v1", "state": "waiting"}
   frame = fresh_frame(path)
   if not frame:
     return state

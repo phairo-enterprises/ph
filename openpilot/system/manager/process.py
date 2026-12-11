@@ -16,6 +16,7 @@ import openpilot.system.sentry as sentry
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.system.manager.process_health import TRAIL_SERVICES
 
 
 def launcher(proc: str, name: str) -> None:
@@ -177,6 +178,63 @@ class PythonProcess(ManagerProcess):
     self.proc = Process(name=self.name, target=self.launcher, args=(self.module, self.name))
     self.proc.start()
     self.shutting_down = False
+
+
+class TrailProcess(PythonProcess):
+  """Keep an exited observer visible to managerState until a rate-limited retry."""
+
+  RETRY_DELAYS = (2., 8., 30., 120.)
+  STABLE_TIME = 60.
+
+  def __init__(self, name, module, should_run, enabled=True):
+    if name not in TRAIL_SERVICES:
+      raise ValueError(f"Invalid trail service: {name}")
+    super().__init__(name, module, should_run, enabled)
+    self.retry_at: float | None = None
+    self.retry_step = 0
+    self.started_at = 0.
+
+  def _failed(self, now: float) -> None:
+    delay = self.RETRY_DELAYS[self.retry_step]
+    self.retry_at = now + delay
+    self.retry_step = min(self.retry_step + 1, len(self.RETRY_DELAYS) - 1)
+    cloudlog.warning("Trail service %s unavailable, retry in %s seconds", self.name, delay)
+
+  def start(self) -> None:
+    now = time.monotonic()
+    if self.proc is not None:
+      if self.proc.exitcode is None:
+        # Never wait for a previous shutdown in the manager loop.
+        if self.retry_step and now - self.started_at >= self.STABLE_TIME:
+          self.retry_step = 0
+          cloudlog.info(f"Trail service {self.name} recovered")
+        return
+      if not self.shutting_down and self.retry_at is None:
+        self._failed(now)
+
+    if self.retry_at is not None and now < self.retry_at:
+      return
+    # Only reap an exited child. PythonProcess.start otherwise retains the dead handle.
+    super().stop(block=False)
+    self.retry_at = None
+    try:
+      super().start()
+      self.started_at = now
+    except OSError:
+      # A failed fork has no OS child. Report the unmet request even without a pid.
+      self.proc = None
+      self._failed(now)
+
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    if self.retry_at is not None:
+      state.shouldBeRunning = True
+    return state
+
+  def stop(self, retry: bool = True, block: bool = True, sig: signal.Signals | None = None) -> int | None:
+    self.retry_at = None
+    self.retry_step = 0
+    return super().stop(retry, block, sig)
 
 
 class DaemonProcess(ManagerProcess):

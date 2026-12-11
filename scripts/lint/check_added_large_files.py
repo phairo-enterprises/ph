@@ -3,6 +3,12 @@ import argparse
 import math
 import os
 import subprocess
+from pathlib import Path
+
+if __package__:
+  from .verify_comma_site import SITE, verify_site
+else:
+  from verify_comma_site import SITE, verify_site
 
 
 def lfs_files(filenames: list[str]) -> set[str]:
@@ -24,6 +30,11 @@ def check_added_large_files(filenames: list[str], max_kb: int) -> int:
   failed = False
   ignored = lfs_files(filenames)
   for filename in filenames:
+    if Path(filename) == SITE:
+      # Installed without Git LFS by the offline phone server. A size cap,
+      # exact SHA, profile and complete manifest verification replace the generic limit.
+      verify_site()
+      continue
     if filename in ignored:
       continue
 

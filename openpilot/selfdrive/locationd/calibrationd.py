@@ -32,9 +32,6 @@ SMOOTH_CYCLES = 10
 BLOCK_SIZE = 100
 INPUTS_NEEDED = 5   # Minimum blocks needed for valid calibration
 INPUTS_WANTED = 50   # We want a little bit more than we need for stability
-# MAX_ALLOWED_YAW_SPREAD = np.radians(2)
-# MAX_ALLOWED_PITCH_SPREAD = np.radians(4)
-MAX_ALLOWED_YAW_SPREAD = np.radians(20)
 MAX_ALLOWED_PITCH_SPREAD = np.radians(40)
 RPY_INIT = np.array([0.0,0.0,0.0])
 WIDE_FROM_DEVICE_EULER_INIT = np.array([0.0, 0.0, 0.0])
@@ -43,6 +40,11 @@ HEIGHT_INIT = np.array([1.22])
 # These values are needed to accommodate the model frame in the narrow cam
 PITCH_LIMITS = np.array([-0.19074112085129739, 0.57])
 YAW_LIMITS = np.array([-0.16912048084718224, 0.16912048084718235])
+# Keep a clip margin inside each *valid* yaw endpoint. Two valid observations
+# can then trigger recalibration without forcing the camera outside its envelope.
+# The full 40 degree pitch spread already fits within its independent limits.
+CLIP_MARGIN = 0.005
+MAX_ALLOWED_YAW_SPREAD = min(np.radians(20), YAW_LIMITS[1] - YAW_LIMITS[0] - 2 * CLIP_MARGIN)
 DEBUG = os.getenv("DEBUG") is not None
 
 
@@ -54,8 +56,8 @@ def sanity_clip(rpy: np.ndarray) -> np.ndarray:
   if np.isnan(rpy).any():
     rpy = RPY_INIT
   return np.array([rpy[0],
-                   np.clip(rpy[1], PITCH_LIMITS[0] - .005, PITCH_LIMITS[1] + .005),
-                   np.clip(rpy[2], YAW_LIMITS[0] - .005, YAW_LIMITS[1] + .005)])
+                   np.clip(rpy[1], PITCH_LIMITS[0] - CLIP_MARGIN, PITCH_LIMITS[1] + CLIP_MARGIN),
+                   np.clip(rpy[2], YAW_LIMITS[0] - CLIP_MARGIN, YAW_LIMITS[1] + CLIP_MARGIN)])
 
 def moving_avg_with_linear_decay(prev_mean: np.ndarray, new_val: np.ndarray, idx: int, block_size: float) -> np.ndarray:
   return (idx*prev_mean + (block_size - idx) * new_val) / block_size

@@ -13,6 +13,16 @@ TRAIL_SNAPSHOT = Path("/dev/shm/wf-comma-trail.json")
 PAIR_SNAPSHOT = Path("/dev/shm/wf-comma-pair.json")
 
 
+def trail_fault_label(faults: frozenset[str]) -> str:
+  if "worldtraild" in faults:
+    return "Recording interrupted"
+  if "worldtrailwifi" in faults:
+    return "Trail Wi-Fi offline" if "worldtrailphone" not in faults else "Wi-Fi and phone offline"
+  if "worldtrailphone" in faults:
+    return "Trail server offline"
+  return ""
+
+
 def _read_snapshot(path: Path, max_bytes: int) -> dict:
   # Both producers use atomic rename. Never block the UI on a special file.
   try:

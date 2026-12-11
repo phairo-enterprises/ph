@@ -8,6 +8,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 
+from openpilot.common.hardware import PC
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
@@ -28,6 +29,14 @@ from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfac
 REPLAY = "REPLAY" in os.environ
 
 EventName = log.OnroadEvent.EventName
+
+def platform_for_run(pc: bool, replay: str | None, fixture: str | None) -> str:
+  # Process replay supplies both flags. Physical AGNOS always keeps the Accord pin.
+  fixed_fingerprint = "HONDA_ACCORD_11G"
+  if pc and replay == "1" and fixture:
+    return fixture
+  return fixed_fingerprint
+
 
 # forward
 carlog.addHandler(ForwardingHandler(cloudlog))
@@ -106,7 +115,7 @@ class Car:
         with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
           cached_params = _cached_params
 
-      fixed_fingerprint = "HONDA_ACCORD_11G"  # 2026 Accord EX-L Hybrid: pinned 11th-generation Honda platform
+      fixed_fingerprint = platform_for_run(PC, os.getenv("REPLAY"), os.getenv("FINGERPRINT"))
       init_params_list_sp = sunnypilot_interfaces.initialize_params(self.params)
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,

@@ -13,15 +13,17 @@ class Motion:
 
 class Breadcrumbs:
   def __init__(self):
-    self.first_ms = None
-    self.previous = None
+    self.first_ms: int | None = None
+    self.previous: Motion | None = None
+    self.velocity: tuple[float, float, float]
+    self.xyz: tuple[float, ...]
     self.segment = -1
     self.last_sample_ms = 0
 
   def gap(self):
     self.previous = None
 
-  def accept(self, measurement):
+  def accept(self, measurement: Motion):
     t = measurement.mono_ms
     if self.first_ms is None:
       self.first_ms = t
@@ -39,7 +41,7 @@ class Breadcrumbs:
     yaw = math.remainder(measurement.yaw - self.origin_yaw, math.tau)
     horizontal = measurement.signed_speed * math.cos(measurement.pitch)
     velocity = (horizontal * math.cos(yaw), horizontal * math.sin(yaw), measurement.signed_speed * math.sin(measurement.pitch))
-    if not new_segment:
+    if not new_segment and self.previous is not None:
       dt = (t - self.previous.mono_ms) * 0.001
       self.xyz = tuple(x + (a + b) * 0.5 * dt for x, a, b in zip(self.xyz, self.velocity, velocity, strict=True))
       if any(abs(axis) > 2_147_483 for axis in self.xyz):
@@ -92,8 +94,8 @@ def model_preview(model, max_points=64):
       indices = (round(i * (len(result) - 1) / (max_points - 1)) for i in range(max_points))
       return [result[i] for i in indices]
     return result
-  lanes = []
-  for line, probability in zip(model.laneLines, model.laneLineProbs):
+  lanes: list[list[list[int]]] = []
+  for line, probability in zip(model.laneLines, model.laneLineProbs, strict=False):
     if len(lanes) >= 4:
       break
     if math.isfinite(probability) and probability >= 0.5:

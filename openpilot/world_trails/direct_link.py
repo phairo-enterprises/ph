@@ -19,6 +19,7 @@ CONFIG = Path("/data/world_trails/direct-link.json")
 SESSION = Path("/dev/shm/wf-direct-session.json")
 READY = Path("/dev/shm/wf-direct-ready.json")
 MAC_FILE = Path("/sys/class/net") / IFACE / "address"
+POLICY = Path("/run/NetworkManager/conf.d/99-world-trails-direct.conf")
 CHAIN = "WF_TRAIL_WIFI"
 
 
@@ -105,7 +106,7 @@ def join_details():
 def command(*args, input_data=None, check=True):
   # Secrets reach NetworkManager over stdin. Never log command input or output.
   run = subprocess.run(list(args), input=input_data, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                       timeout=18, check=False)
+                       env={**os.environ, "LC_ALL": "C"}, timeout=18, check=False)
   if check and run.returncode:
     raise RuntimeError(f"{args[0]} failed ({run.returncode})")
   return run
@@ -116,9 +117,95 @@ def active_uuid():
   return next((line.split(":", 1)[0] for line in output.splitlines() if line.endswith(":" + IFACE)), "")
 
 
+def profile_exists(profile):
+  return profile in command("nmcli", "-g", "UUID", "connection", "show").stdout.splitlines()
+
+
+def block_autoconnect():
+  # A connection-level "down" permits NetworkManager to choose a different saved profile.
+  command("nmcli", "device", "set", IFACE, "autoconnect", "no")
+
+
+def permanent_mac():
+  # The live MAC can be the cloned AP address, even during supervisor recovery.
+  path = command("nmcli", "-g", "GENERAL.DBUS-PATH", "device", "show", IFACE).stdout.strip()
+  nm = "org.freedesktop.NetworkManager"
+  value = command("busctl", "get-property", nm, path, nm + ".Device.Wireless", "PermHwAddress").stdout.strip().lower()
+  match = re.fullmatch(r's "([0-9a-f]{2}(?::[0-9a-f]{2}){5})"', value)
+  if not match:
+    raise RuntimeError("missing permanent Wi-Fi address")
+  return match[1]
+
+
+def wifi_profiles():
+  output = command("nmcli", "-t", "-e", "no", "-f", "UUID,TYPE,AUTOCONNECT", "connection", "show").stdout
+  profiles = {}
+  for row in output.splitlines():
+    profile, kind, auto = row.split(":")
+    if kind not in ("wifi", "802-11-wireless"):
+      continue
+    if auto not in ("yes", "no") or str(uuid.UUID(profile)) != profile:
+      raise RuntimeError("invalid Wi-Fi profile status")
+    profiles[profile] = auto
+  return profiles
+
+
+def automatic_wifi_profiles(profiles):
+  mac = None
+  for profile, auto in profiles.items():
+    if auto == "no":
+      continue
+    fields = "connection.interface-name,802-11-wireless.mac-address,802-11-wireless.mac-address-blacklist"
+    name, bound, denied = command("nmcli", "-e", "no", "-g", fields, "connection", "show", "uuid", profile).stdout.splitlines()
+    if name and name != IFACE:
+      continue
+    if bound or denied:
+      mac = mac or permanent_mac()
+      if (bound and bound.lower() != mac) or mac in re.split(r"[,;\s]+", denied.lower()):
+        continue
+    yield profile
+
+
+def require_manual_wifi():
+  # A daemon restart can forget the adapter flag. Persist only the autoconnect bit on
+  # compatible profiles through NetworkManager. Explicit parked maintenance stays possible.
+  profiles = list(automatic_wifi_profiles(wifi_profiles()))
+  for profile in profiles:
+    command("nmcli", "connection", "modify", "uuid", profile, "connection.autoconnect", "no")
+  if profiles:
+    saved = wifi_profiles()
+    if any(saved.get(profile) != "no" for profile in profiles) or any(automatic_wifi_profiles(saved)):
+      raise RuntimeError("automatic Wi-Fi policy was not confirmed")
+
+
+def restrict_wifi(profile):
+  # The per-boot device allowlist covers daemon restarts during partial profile writes.
+  # Keep this rule across crashes and failed cleanup, including on read-only AGNOS.
+  if str(uuid.UUID(profile)) != profile:
+    raise ValueError("invalid direct profile")
+  header = "[device-world-trails-direct]"
+  rule = f"{header}\nmatch-device=interface-name:{IFACE}\nallowed-connections=uuid:{profile}\n"
+  try:
+    block_autoconnect()
+    if POLICY.exists():
+      if POLICY.read_text() != rule:
+        raise RuntimeError("unexpected direct network policy")
+    else:
+      tmp = str(POLICY) + ".tmp"
+      command("sudo", "-n", "install", "-D", "-m", "0644", "/dev/stdin", tmp, input_data=rule)
+      command("sudo", "-n", "mv", "-f", tmp, str(POLICY))
+    config = command("sudo", "-n", "NetworkManager", "--print-config").stdout
+    section = config.partition(header + "\n")[2].partition("\n[")[0]
+    if not set(rule.splitlines()[1:]).issubset(section.splitlines()):
+      raise RuntimeError("direct network policy is masked")
+    command("sudo", "-n", "nmcli", "general", "reload", "conf")
+  finally:
+    # Attempt persistent protection even if the runtime rule cannot be installed.
+    require_manual_wifi()
+
+
 def install_profile(data):
-  profiles = command("nmcli", "-g", "UUID", "connection", "show").stdout.splitlines()
-  if data["uuid"] in profiles:
+  if profile_exists(data["uuid"]):
     return
   # In-memory profile, never autoconnected by NetworkManager. The supervisor owns the AP lifecycle.
   command("nmcli", "connection", "add", "save", "no", "type", "wifi", "ifname", IFACE,
@@ -169,16 +256,33 @@ class DirectLink:
     data = credentials(CONFIG)
     active = active_uuid()
     if not SESSION.exists():
-      atomic_json(SESSION, {"uuid": data["uuid"], "previous": active if active != data["uuid"] else ""})
-    if active != data["uuid"]:
+      atomic_json(SESSION, {"uuid": data["uuid"]})
+    elif not self.guarded and read_json(SESSION)["uuid"] != data["uuid"]:
+      raise RuntimeError("direct Wi-Fi session does not match the saved profile")
+    if not self.guarded or active != data["uuid"]:
       READY.unlink(missing_ok=True)
+      try:
+        restrict_wifi(data["uuid"])
+      except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        if active and active != data["uuid"]:
+          command("nmcli", "-w", "5", "device", "disconnect", IFACE)
+        raise
+    if active != data["uuid"]:
+      if active:
+        command("nmcli", "-w", "5", "device", "disconnect", IFACE)
       install_profile(data)
     if not self.guarded:
       guard(True)
       self.guarded = True
     if active != data["uuid"]:
-      command("nmcli", "-w", "12", "connection", "up", "uuid", data["uuid"], "ifname", IFACE, "passwd-file", "/dev/stdin",
-              input_data="802-11-wireless-security.psk:" + data["key"] + "\n")
+      try:
+        command("nmcli", "-w", "12", "connection", "up", "uuid", data["uuid"], "ifname", IFACE, "passwd-file", "/dev/stdin",
+                input_data="802-11-wireless-security.psk:" + data["key"] + "\n")
+      finally:
+        # Explicit activation may reset the adapter's disconnect flag, even on a timeout.
+        block_autoconnect()
+        if active_uuid() not in ("", data["uuid"]):
+          command("nmcli", "-w", "5", "device", "disconnect", IFACE)
     if active_uuid() != data["uuid"] or wifi_ipv4() != ADDRESS or MAC_FILE.read_text().strip().lower() != data["mac"]:
       raise RuntimeError("direct Wi-Fi profile has not acquired its dedicated address")
     atomic_json(READY, {"mac": data["mac"], "uuid": data["uuid"], "monotonic": time.monotonic()})
@@ -187,18 +291,24 @@ class DirectLink:
     READY.unlink(missing_ok=True)
     if not SESSION.exists():
       return
-    state = read_json(SESSION)
+    # Legacy sessions may contain a previous network. Never select a fallback profile.
+    profile = read_json(SESSION)["uuid"]
+    if profile != read_json(CONFIG)["uuid"]:
+      raise RuntimeError("direct Wi-Fi session does not match the saved profile")
     active = active_uuid()
-    if active == state["uuid"]:
-      command("nmcli", "-w", "5", "connection", "down", "uuid", state["uuid"])
-      active = active_uuid()
-      if active == state["uuid"]:
+    restrict_wifi(profile)
+    if active == profile:
+      command("nmcli", "-w", "5", "device", "disconnect", IFACE)
+      if active_uuid() == profile:
         raise RuntimeError("direct network is still active")
-    guard(False)
+    # Remove only the dedicated AP. Keep the session marker until cleanup succeeds so a
+    # restarted supervisor can finish after an interrupted activation or firewall update.
+    if profile_exists(profile):
+      command("nmcli", "-w", "5", "connection", "delete", "uuid", profile)
     self.guarded = False
-    if not active and state["previous"]:
-      # Respect a replacement network selected elsewhere; restore the old one if still available.
-      command("nmcli", "-w", "5", "connection", "up", "uuid", state["previous"], "ifname", IFACE, check=False)
+    guard(False)
+    command("sudo", "-n", "rm", "-f", str(POLICY))
+    command("sudo", "-n", "nmcli", "general", "reload", "conf")
     SESSION.unlink(missing_ok=True)
 
 
@@ -209,23 +319,20 @@ def main():
   params = Params()
   link = DirectLink()
   try:
-    while True:
-      try:
+    try:
+      while True:
         if params.get_bool("WorldTrailDirect"):
           link.enable()
         else:
           link.stop()
         time.sleep(2)
-      except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
-        cloudlog.warning("World trail direct Wi-Fi unavailable (%s)", type(error).__name__)
-        # Undo a partial setup and restore the prior connection. Loss of validation also withdraws code-free access.
-        try:
-          link.stop()
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
-          pass
-        time.sleep(15)
-  finally:
-    link.stop()
+    finally:
+      # Withdraw code-free access and release the dedicated AP, even after partial setup.
+      link.stop()
+  except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as error:
+    # Signal a fault for managed retry without sending Wi-Fi credentials in crash locals.
+    cloudlog.warning("World trail direct Wi-Fi unavailable (%s)", type(error).__name__)
+    raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ Installer publication workflow verifies the target Git repository, branch ref, E
 
 ## World’s Fastest trail build
 
-The trail source extends the i3 application at `f66e80a4c58380aaa0252c9dd1c1f8cdaea5bb66`. The branch runs a read-only on-road recorder, a phone web server and a supervisor for the comma’s dedicated Wi-Fi network. The optional shared-network transfer has a separate pairing code. The earlier local-remote settings prototype stays inactive.
+The trail source extends the i3 application at `f66e80a4c58380aaa0252c9dd1c1f8cdaea5bb66`. The branch runs a read-only on-road recorder, a phone web server and a supervisor for the comma’s dedicated Wi-Fi network. The optional shared-network transfer has a separate pairing code. The dedicated AP uses a per-boot NetworkManager UUID rule during transitions. Matching stored Wi-Fi profiles move to manual activation. The supervisor retains credential material and never explicitly restores an outside network. The earlier local-remote settings prototype stays inactive.
 
 1. While parked, open **Settings → Toggles** on the comma four. Enable **record & show ball** and **direct trail Wi-Fi**, then open **pair trail phone**. Scan the first QR with the phone and accept the system prompt to join the comma’s own network. The QR supplies a persistent random Wi-Fi key. The phone can remember this network. Tap the comma’s pairing card for the second QR, which opens the game at `http://192.168.66.1:12783/`.
 2. The comma serves the packaged public World’s Fastest game directly. Its local motion feed runs without a router, an Internet connection, an account, or a typed pairing code. The dedicated network carries local game traffic only. Android controls Wi-Fi selection and the cellular route for other phone apps.
@@ -43,6 +43,23 @@ The browser measures the drive in the segment’s forward, right and up coordina
 
 Open **Driving trails** and select a saved segment to replay. **Movement fit** shows the measured and replayed displacement from the segment start and the endpoint error. **Export selected drive** produces a SHA-256-sealed MAX replay that can be imported on another browser. **Download original capture** retrieves the device’s sensor archive for later fitting.
 
-The direct phone release is World’s Fastest Build `ce8a3261961e`. The embedded `openpilot/world_trails/offline-site.zip` has SHA-256 `01fc58d9234e9b5c54909bc220c04da7f96d04ca804c4ac4f2871a43ac95b9db`. From the matching website release, `node tools/build-map-stream.mjs --check` verifies the public release, and `python3 tools/package-comma-game.py offline-site.zip` reproduces the device bundle.
+The local candidate direct phone release is World’s Fastest Build `dc8d8217ca9a`. The embedded `openpilot/world_trails/offline-site.zip` has SHA-256 `6d01caa7d9f742cb2e5e4dc426a606755581b8f2a6236567b69047b99bd769bc`. From the matching website release, `node tools/build-map-stream.mjs --check` verifies the public release, and `python3 tools/package-comma-game.py offline-site.zip` reproduces the device bundle.
 
 From the repository root, run `python3 -m unittest discover -s openpilot/world_trails -p 'test_*.py'` and `node --test openpilot/world_trails/test_phone_client.mjs` for the component and protocol regressions. Physical boot, alert layering, parked pairing, actual car signals, and phone-to-game operation on the architect’s hardware still require observation.
+
+## December 11 local assembly
+
+Shared MAX commit `f4d6ce646a3e5eedb4c8503094438cf194893cf9` builds on `04e110da89dbc8df8bf1acd6dfe0ee2d58452e58`.
+Manifest SHA-256 `f63d10a23f6215cb4904d189bd71f5c9a0ac730894635e086ac7d8ef1c689e68`.
+The ZIP contains 523 manifest entries and four support files. The complete December 11 viewer includes the
+parked Android handoff and Axiom Gauge modules from the earlier proposal. Enable vehicle details for
+the parked endpoint. Pairing, native displays and physical startup remain unverified.
+
+Raw transfer acknowledges committed original observations. A delayed fit can resume from retained observations.
+The direct-only radio policy prevents fallback to saved local Wi-Fi by disabling automatic selection for eligible
+profiles. Explicit manual maintenance remains available. Saved credentials stay in NetworkManager.
+
+The offline assembly preserves the Accord platform on AGNOS. Only an explicit PC replay accepts a fixture.
+Pitch spread retains 40 degrees. The candidate yaw change threshold reserves 0.005 radians inside each valid yaw
+endpoint, approximately 18.8068 degrees of spread. The Honda static envelope and sensor rejection policy remain intact.
+A new threshold requires independent physical validation before any driving use.

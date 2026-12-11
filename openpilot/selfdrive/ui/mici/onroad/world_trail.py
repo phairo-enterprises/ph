@@ -1,8 +1,9 @@
 import time
 
 import pyray as rl
-from openpilot.world_trails.display import RoadLines, road_lines
+from openpilot.world_trails.display import RoadLines, road_lines, trail_fault_label
 from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 
 class WorldTrailView:
@@ -14,10 +15,12 @@ class WorldTrailView:
     self._started_ms = -1
     self._lines: RoadLines | None = None
 
-  def draw(self, rect: rl.Rectangle, started_time: float, show_road: bool, show_flags: bool) -> None:
+  def draw(self, rect: rl.Rectangle, started_time: float, show_road: bool, show_flags: bool, faults: frozenset[str]) -> None:
     now = time.monotonic_ns() // 1_000_000
     started_ms = int(started_time * 1000)
-    if now >= self._next_read_ms or started_ms != self._started_ms:
+    if "worldtraild" in faults:
+      self._lines = None
+    elif now >= self._next_read_ms or started_ms != self._started_ms:
       self._lines = road_lines(now, started_ms)
       self._started_ms = started_ms
       self._next_read_ms = now + 250
@@ -42,8 +45,11 @@ class WorldTrailView:
 
     center = rl.Vector2(origin_x, origin_y)
     rl.draw_circle_gradient(center, 13, rl.Color(242, 252, 255, 255), rl.Color(94, 174, 182, 255))
-    label = "Waiting for motion" if self._lines is None else " · ".join(self._lines.flags) if show_flags else ""
+    # Reuse the trail caption behind the driver monitor, HUD and driving alerts.
+    fault = trail_fault_label(faults)
+    label = fault or ("Waiting for motion" if self._lines is None else " · ".join(self._lines.flags) if show_flags else "")
     if label:
       font_size = 19
-      width = rl.measure_text_ex(self._font, label, font_size, 0).x
-      rl.draw_text_ex(self._font, label, rl.Vector2(origin_x - width / 2, origin_y + 18), font_size, 0, rl.WHITE)
+      width = measure_text_cached(self._font, label, font_size).x
+      color = rl.Color(255, 200, 112, 255) if fault else rl.WHITE
+      rl.draw_text_ex(self._font, label, rl.Vector2(origin_x - width / 2, origin_y + 18), font_size, 0, color)

@@ -74,7 +74,7 @@ class TripStore:
       self.db.execute("UPDATE segments SET count=count+? WHERE id=?", (len(samples), owner))
 
   def trips(self):
-    trips = {}
+    trips: dict[str, list[dict[str, int]]] = {}
     for trip, segment, count in self.db.execute("SELECT trip, segment, count FROM segments ORDER BY id DESC"):
       trips.setdefault(trip, []).append({"segment": segment, "count": count})
     return [{"trip": trip, "segments": segments[::-1]} for trip, segments in trips.items()]

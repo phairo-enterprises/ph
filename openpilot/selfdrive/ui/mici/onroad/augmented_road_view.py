@@ -218,7 +218,8 @@ class AugmentedRoadView(CameraView):
     # mode setting alone selects the camera. Both modes share the native alert stack.
     if ui_state.world_trail_recording:
       self._world_trail_view.draw(self._content_rect, ui_state.started_time,
-                                 ui_state.world_trail_predicted_road, ui_state.world_trail_input_flags)
+                                 ui_state.world_trail_predicted_road, ui_state.world_trail_input_flags,
+                                 ui_state.world_trail_faults)
     else:
       super()._render(self._content_rect)
       self._model_renderer.render(self._content_rect)

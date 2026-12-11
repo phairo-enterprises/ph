@@ -32,8 +32,8 @@ def update_hud(snapshot):
 def capture(sm, calibrator, to_pose, store):
   trip = secrets.token_hex(16)
   path = Breadcrumbs()
-  history = deque(maxlen=64)
-  pending = []
+  history: deque[dict] = deque(maxlen=64)
+  pending: list[tuple[int, int, dict]] = []
   previous_segment = -1
   sample_index = 0
   last_flush = last_space_check = time.monotonic()
@@ -128,18 +128,18 @@ def main():
   from openpilot.selfdrive.locationd.helpers import Pose, PoseCalibrator
 
   os.nice(10)
-  while True:
-    try:
-      DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-      if shutil.disk_usage(DB_PATH.parent).free < FREE_RESERVE:
-        raise OSError("route recorder disk reserve reached")
-      with TripStore() as store:
-        services = ["deviceMotion", "extrinsicsCalibration", "carState", "modelV2", "carControl"]
-        sm = messaging.SubMaster(services, poll="deviceMotion")
-        capture(sm, PoseCalibrator(), Pose.from_device_motion, store)
-    except (OSError, sqlite3.Error) as error:
-      cloudlog.warning("World trail capture paused: %s", error)
-      time.sleep(30)
+  try:
+    DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(DB_PATH.parent).free < FREE_RESERVE:
+      raise OSError("route recorder disk reserve reached")
+    with TripStore() as store:
+      services = ["deviceMotion", "extrinsicsCalibration", "carState", "modelV2", "carControl"]
+      sm = messaging.SubMaster(services, poll="deviceMotion")
+      capture(sm, PoseCalibrator(), Pose.from_device_motion, store)
+  except (OSError, sqlite3.Error) as error:
+    # Surface the pause in managerState. The manager retries with bounded backoff.
+    cloudlog.warning("World trail capture paused: %s", error)
+    raise SystemExit(1) from error
 
 
 if __name__ == "__main__":

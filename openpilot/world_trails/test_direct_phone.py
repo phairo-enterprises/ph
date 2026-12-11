@@ -40,13 +40,13 @@ class TestDirectPhone(unittest.TestCase):
     self.snap(13)
 
   def snap(self, end, trip=ID, segment=0, age=0):
-    samples = [dict(tMs=i * 250, xMm=i*40, yMm=2, zMm=3, yawMrad=2,
-                    telemetry={"gear":"drive", "preview":{"path":[[1,0,0]], "lanes":[]}})
+    samples = [{"tMs": i * 250, "xMm": i*40, "yMm": 2, "zMm": 3, "yawMrad": 2,
+                "telemetry": {"gear":"drive", "preview":{"path":[[1,0,0]], "lanes":[]}}}
                for i in range(max(0,end-64), end)]
     self.samples = samples
-    self.hud.write_text(json.dumps(dict(trip=trip, segment=segment, samples=samples, next=end,
-                                       monoMs=time.monotonic_ns() // 1_000_000 - age,
-                                       preview={"path":[[3,0,0]],"lanes":[]})))
+    self.hud.write_text(json.dumps({"trip": trip, "segment": segment, "samples": samples, "next": end,
+                                    "monoMs": time.monotonic_ns() // 1_000_000 - age,
+                                    "preview": {"path":[[3,0,0]],"lanes":[]}}))
 
   def get(self, path, headers=None):
     with contextlib.closing(http.client.HTTPConnection(*self.server.server_address, timeout=2)) as conn:

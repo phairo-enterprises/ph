@@ -63,6 +63,7 @@ def direct_peer(peer):
 
 class PhoneServer(ThreadingHTTPServer):
   daemon_threads = True
+  server_address: tuple[str, int]
 
   def __init__(self, address, db_path, read_db, port=PORT, *, direct=False, site_zip=SITE_ZIP):
     self.direct = direct
@@ -106,6 +107,9 @@ class PhoneServer(ThreadingHTTPServer):
 
 
 class PhoneHandler(BaseHTTPRequestHandler):
+  server: PhoneServer
+  client_address: tuple[str, int]
+
   # The foreground game reuses a Wi-Fi connection for its small live-pose reads.
   protocol_version = "HTTP/1.1"
   disable_nagle_algorithm = True
@@ -121,7 +125,7 @@ class PhoneHandler(BaseHTTPRequestHandler):
     if kind.startswith("text/html"):
       self.send_header("Referrer-Policy", "no-referrer")
       self.send_header("X-Frame-Options", "DENY")
-      self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+      self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
                        "connect-src 'self'; frame-src https://backupstrats.com; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 
   def reply(self, status, payload, kind="application/json", cookie=False):
@@ -257,9 +261,12 @@ def integer(query, key, default):
 def serve_phone(db_path):
   from openpilot.world_trails.storage import reader
   server = None
+  worker = None
   PAIR_FILE.unlink(missing_ok=True)
   try:
     while True:
+      if worker is not None and not worker.is_alive():
+        raise RuntimeError("Trail phone server stopped")
       address = wifi_ipv4()
       direct = bool(address and active_direct_interface(address))
       if server and (address != server.server_address[0] or direct != server.direct):
@@ -267,19 +274,25 @@ def serve_phone(db_path):
         server.shutdown()
         server.server_close()
         server = None
+        worker = None
       if server is None and private_wifi(address):
+        # Surface bind failures to the manager instead of advertising stale access.
+        server = PhoneServer(address, db_path, reader, direct=direct)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
         try:
-          server = PhoneServer(address, db_path, reader, direct=direct)
-          threading.Thread(target=server.serve_forever, daemon=True).start()
-        except OSError:
+          worker.start()
+        except RuntimeError:
+          server.server_close()
           server = None
+          raise
       if server:
         write_pair_file(PAIR_FILE, server)
       time.sleep(2)
   finally:
     PAIR_FILE.unlink(missing_ok=True)
     if server:
-      server.shutdown()
+      if worker is not None and worker.is_alive():
+        server.shutdown()
       server.server_close()
 
 

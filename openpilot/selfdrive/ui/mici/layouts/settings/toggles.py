@@ -11,7 +11,7 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButt
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.world_trails.display import phone_pairing, settings_parked
+from openpilot.world_trails.display import phone_pairing, settings_parked, trail_fault_label
 from openpilot.world_trails.direct_link import join_details
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
@@ -88,12 +88,17 @@ class TrailPairingDialog(BigDialog):
     now = time.monotonic_ns() // 1_000_000
     if now >= self._next_read_ms:
       direct = ui_state.params.get_bool("WorldTrailDirect")
-      details = join_details() if direct else None
+      # A recorder outage must leave access to saved drives available.
+      pairing_services = {"worldtrailwifi", "worldtrailphone"} if direct else {"worldtrailphone"}
+      fault = trail_fault_label(ui_state.world_trail_faults & pairing_services)
+      details = join_details() if direct and not fault else None
       if details != self._details:
         self._open_page = False
         self._release_qr()
         self._details = details
-      if not details:
+      if fault:
+        self._card.set_value(f"{fault}. Retrying.")
+      elif not details:
         self._card.set_value("Waiting for direct Wi-Fi." if direct else
                              phone_pairing(now) or "Connect the comma and phone to the same Wi-Fi.")
       self._next_read_ms = now + 1000
@@ -131,6 +136,7 @@ class TogglesLayoutMici(NavScroller):
     show_flags = ParkedTrailToggle("show drive inputs", "WorldTrailInputFlags")
     direct_wifi = ParkedTrailToggle("direct trail Wi-Fi", "WorldTrailDirect")
     pair_trail = BigButton("pair trail phone", "World’s Fastest")
+    self._pair_trail = pair_trail
     pair_trail.set_enabled(lambda: settings_parked(ui_state))
     pair_trail.set_click_callback(lambda: gui_app.push_widget(TrailPairingDialog()) if settings_parked(ui_state) else None)
     enable_openpilot = BigParamControl("enable sunnypilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
@@ -178,6 +184,10 @@ class TogglesLayoutMici(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+
+    status = trail_fault_label(ui_state.world_trail_faults) or "World’s Fastest"
+    if self._pair_trail.get_value() != status:
+      self._pair_trail.set_value(status)
 
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]

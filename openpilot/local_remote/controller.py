@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+from datetime import UTC, datetime
 import hmac
 import ipaddress
 import json
@@ -89,7 +90,8 @@ class LocalRemote:
         os.unlink(temp)
 
   def _record(self, event, device=""):
-    self.history.append({"time": int(time.time()), "event": event, "device": device[:32]})
+    # Persist Unix seconds across reboots. Session deadlines use the monotonic clock.
+    self.history.append({"time": int(datetime.now(UTC).timestamp()), "event": event, "device": device[:32]})
     self.history = self.history[-80:]
     self._save()
 
@@ -229,10 +231,10 @@ class LocalRemote:
           self._record("connection_denied", device)
           return {"error": "blocked"}
         correct = str(secrets.randbelow(900000) + 100000)
-        choices = {correct}
-        while len(choices) < 3:
-          choices.add(str(secrets.randbelow(900000) + 100000))
-        choices = sorted(choices)
+        codes = {correct}
+        while len(codes) < 3:
+          codes.add(str(secrets.randbelow(900000) + 100000))
+        choices = sorted(codes)
         self.pending = {"id": secrets.token_hex(16), "device": device,
                         "name": name, "peer": peer, "code": correct, "choices": choices,
                         "created": self.clock(), "approved": None}
@@ -286,6 +288,8 @@ class LocalRemote:
 
 def make_handler(state, admin=False):
   class Handler(BaseHTTPRequestHandler):
+    server: ThreadingHTTPServer
+
     def log_message(self, fmt, *args):
       pass  # No pairing secrets or device names in HTTP access logs.
 
@@ -298,7 +302,8 @@ def make_handler(state, admin=False):
       self.send_header("X-Content-Type-Options", "nosniff")
       self.send_header("X-Frame-Options", "DENY")
       if mime.startswith("text/html"):
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                         "connect-src 'self'; base-uri 'none'; form-action 'self'")
       self.end_headers()
       self.wfile.write(raw)
 

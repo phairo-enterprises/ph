@@ -6,7 +6,7 @@ from opendbc.car.structs import car
 from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE
-from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
+from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess, TrailProcess
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
@@ -115,9 +115,9 @@ procs = [
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
-  PythonProcess("worldtraild", "openpilot.world_trails.recorder", world_trail_recording, enabled=COMMA_HARDWARE),
-  PythonProcess("worldtrailwifi", "openpilot.world_trails.direct_link", always_run, enabled=COMMA_HARDWARE),
-  PythonProcess("worldtrailphone", "openpilot.world_trails.phone", always_run, enabled=COMMA_HARDWARE),
+  TrailProcess("worldtraild", "openpilot.world_trails.recorder", world_trail_recording, enabled=COMMA_HARDWARE),
+  TrailProcess("worldtrailwifi", "openpilot.world_trails.direct_link", always_run, enabled=COMMA_HARDWARE),
+  TrailProcess("worldtrailphone", "openpilot.world_trails.phone", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
 
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(driverview, livestream), enabled=not WEBCAM),

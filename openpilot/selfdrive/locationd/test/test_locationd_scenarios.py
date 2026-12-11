@@ -7,7 +7,9 @@ from enum import Enum
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.cereal.services import SERVICE_LIST
 from openpilot.selfdrive.locationd.lagd import masked_symmetric_moving_average
+from openpilot.selfdrive.locationd.locationd import INPUT_INVALID_LIMIT, INPUT_INVALID_RECOVERY, ROTATION_SANITY_CHECK
 from openpilot.selfdrive.test.process_replay.migration import migrate_all
 from openpilot.selfdrive.test.process_replay.process_replay import replay_process_with_name
 
@@ -22,7 +24,27 @@ SELECT_COMPARE_FIELDS = {
 }
 SMOOTH_FIELDS = ['yaw_rate', 'roll']
 JUNK_IDX = 100
-CONSISTENT_SPIKES_COUNT = 10
+
+
+def invalid_burst_size(sensor):
+  # The Honda fork counts invalid observations in 20 Hz-equivalent units.
+  return round(INPUT_INVALID_LIMIT * SERVICE_LIST[sensor].frequency / 20.)
+
+
+def assert_rejection_and_recovery(original, replayed, sensor):
+  # Assert one complete outage near the injected burst. Bound the edges by
+  # sensor time and tolerated clock jitter, independent of the route's length.
+  hz = SERVICE_LIST["cameraOdometry"].frequency
+  nominal = invalid_burst_size(sensor) / SERVICE_LIST[sensor].frequency
+  flags = replayed["inputs_flag"]
+  assert np.all(original["inputs_flag"] == 1)
+  falling, = np.flatnonzero(np.diff(flags) == -1.0) + 1
+  rising, = np.flatnonzero(np.diff(flags) == 1.0) + 1
+  midpoint = (len(flags) + JUNK_IDX) / 2 - JUNK_IDX
+  assert abs((falling - midpoint) / hz - nominal) <= 0.20
+  assert abs((rising - falling) / hz - INPUT_INVALID_RECOVERY) <= 0.75
+  assert flags[0] == flags[-1] == 1 and falling < rising
+  assert np.array_equal(replayed["sensors_flag"], original["sensors_flag"])
 
 
 class Scenario(Enum):
@@ -77,8 +99,11 @@ def run_scenarios(scenario, logs):
 
   elif scenario == Scenario.GYRO_SPIKE_MIDWAY or scenario == Scenario.GYRO_CONSISTENT_SPIKES:
     def gyro_spike(msg):
-      msg.gyroscope.gyroUncalibrated.v[0] += 3.0
-    count = 1 if scenario == Scenario.GYRO_SPIKE_MIDWAY else CONSISTENT_SPIKES_COUNT
+      if scenario == Scenario.GYRO_SPIKE_MIDWAY:
+        msg.gyroscope.gyroUncalibrated.v[0] += 3.0
+      else:
+        msg.gyroscope.gyroUncalibrated.v[0] = ROTATION_SANITY_CHECK + 1.0
+    count = 1 if scenario == Scenario.GYRO_SPIKE_MIDWAY else invalid_burst_size("gyroscope")
     logs = modify_logs_midway(logs, 'gyroscope', count, gyro_spike)
 
   elif scenario == Scenario.ACCEL_OFF:
@@ -87,13 +112,13 @@ def run_scenarios(scenario, logs):
   elif scenario == Scenario.ACCEL_SPIKE_MIDWAY or scenario == Scenario.ACCEL_CONSISTENT_SPIKES:
     def acc_spike(msg):
       msg.accelerometer.acceleration.v[0] += 100.0
-    count = 1 if scenario == Scenario.ACCEL_SPIKE_MIDWAY else CONSISTENT_SPIKES_COUNT
+    count = 1 if scenario == Scenario.ACCEL_SPIKE_MIDWAY else invalid_burst_size("accelerometer")
     logs = modify_logs_midway(logs, 'accelerometer', count, acc_spike)
 
   elif scenario == Scenario.SENSOR_TIMING_SPIKE_MIDWAY or scenario == Scenario.SENSOR_TIMING_CONSISTENT_SPIKES:
     def timing_spike(msg):
       msg.accelerometer.timestamp -= int(0.150 * 1e9)
-    count = 1 if scenario == Scenario.SENSOR_TIMING_SPIKE_MIDWAY else CONSISTENT_SPIKES_COUNT
+    count = 1 if scenario == Scenario.SENSOR_TIMING_SPIKE_MIDWAY else invalid_burst_size("accelerometer")
     logs = modify_logs_midway(logs, 'accelerometer', count, timing_spike)
 
   replayed_logs = replay_process_with_name(name='locationd', lr=logs)
@@ -164,12 +189,11 @@ class TestLocationdScenarios(OpenpilotTestCase):
 
   def test_consistent_gyro_spikes(self):
     """
-    Test: consistent timing spikes for N gyroscope messages in the middle of the segment
+    Test: sustained implausible gyroscope measurements in the middle of the segment
     Expected Result: inputsOK becomes False after N of bad measurements
     """
     orig_data, replayed_data = run_scenarios(Scenario.GYRO_CONSISTENT_SPIKES, self.logs)
-    assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[708] == 1.0
+    assert_rejection_and_recovery(orig_data, replayed_data, "gyroscope")
 
   def test_accel_off(self):
     """
@@ -209,5 +233,4 @@ class TestLocationdScenarios(OpenpilotTestCase):
     Expected Result: inputsOK becomes False after N of bad measurements
     """
     orig_data, replayed_data = run_scenarios(Scenario.SENSOR_TIMING_CONSISTENT_SPIKES, self.logs)
-    assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[707] == 1.0
+    assert_rejection_and_recovery(orig_data, replayed_data, "accelerometer")

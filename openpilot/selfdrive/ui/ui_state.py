@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
+from openpilot.system.manager.process_health import TRAIL_SERVICES, missing_processes
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import TYPEC_CC_ORIENTATION_PATH, get_usb_state, is_chestnut_usb_id, read_int
@@ -89,6 +90,7 @@ class UIState(UIStateSP):
     # Core state variables
     self.is_metric: bool = self.params.get_bool("IsMetric")
     self.is_release = False  # self.params.get_bool("IsReleaseBranch")
+    self.world_trail_faults: frozenset[str] = frozenset()
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.world_trail_input_flags = self.params.get_bool("WorldTrailInputFlags")
     self.world_trail_predicted_road = self.params.get_bool("WorldTrailPredictedRoad")
@@ -160,6 +162,9 @@ class UIState(UIStateSP):
       time.sleep(PARAM_UPDATE_TIME)
 
   def _update_state(self) -> None:
+    if self.sm.updated["managerState"] and self.sm.valid["managerState"]:
+      self.world_trail_faults = TRAIL_SERVICES.intersection(missing_processes(self.sm["managerState"].processes))
+
     # Handle panda states updates
     if self.sm.updated["pandaStates"]:
       panda_states = self.sm["pandaStates"]
@@ -357,7 +362,7 @@ class Device(DeviceSP):
     self._offroad_brightness = min(max(brightness, 0), 100)
 
   def _update_brightness(self):
-    clipped_brightness = self._offroad_brightness
+    clipped_brightness: float = self._offroad_brightness
 
     if ui_state.started and ui_state.light_sensor >= 0:
       clipped_brightness = ui_state.light_sensor

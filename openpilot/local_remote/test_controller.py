@@ -82,7 +82,8 @@ class LocalRemoteTests(unittest.TestCase):
   def test_session_tokens_and_staged_changes(self):
     token = self.pair()
     self.assertEqual(self.remote.client("stage", {"token": "bad", "key": "ShowDebugInfo", "value": True}, self.peer)["error"], "unauthorized")
-    self.assertEqual(self.remote.client("stage", {"token": token, "key": "OpenpilotEnabledToggle", "value": True}, self.peer)["error"], "not_an_allowed_setting")
+    self.assertEqual(self.remote.client("stage", {"token": token, "key": "OpenpilotEnabledToggle", "value": True}, self.peer)["error"],
+                     "not_an_allowed_setting")
     self.assertEqual(self.remote.client("stage", {"token": token, "key": "IsMetric", "value": 1}, self.peer)["error"], "not_an_allowed_setting")
     out = self.remote.client("stage", {"token": token, "key": "IsMetric", "value": True}, self.peer)
     self.assertEqual(out["staged"], {"IsMetric": True})
@@ -91,7 +92,7 @@ class LocalRemoteTests(unittest.TestCase):
     self.assertEqual(self.remote.status()["staged"], {})
 
   def test_whitelist_policy_and_kick(self):
-    token = self.pair()
+    self.pair()
     self.remote.admin("trust")
     self.assertIn(self.device, self.remote.status()["whitelist"])
     self.remote.admin("kick")

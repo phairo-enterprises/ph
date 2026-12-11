@@ -72,18 +72,18 @@ class LocalRemoteLayout(NavScroller):
     last = (self._state.get("history") or [{}])[-1]
     self._enable.set_value("ON" if self._state.get("enabled") else "OFF")
     self._endpoint.set_value(self._state.get("endpoint") or "Wi-Fi not enabled")
-    self._pair.set_value(("%s | code %s | %ss" % (p.get("name",""), p.get("code",""), p.get("wait", 0))) if p else "No request")
+    self._pair.set_value(f"{p.get('name', '')} | code {p.get('code', '')} | {p.get('wait', 0)}s" if p else "No request")
     self._reject.set_value(p.get("name", "No request"))
     self._kick.set_value(a.get("name", "No connection"))
     self._trust.set_value((p or a).get("name", "No device"))
     self._block.set_value((p or a).get("name", "No device"))
     self._mode.set_value("Open temporarily" if self._state.get("temporary_open") else "Whitelist only")
-    self._changes.set_value(", ".join("%s=%s" % (k, v) for k, v in staged.items()) or "No pending changes")
-    self._discard.set_value("%s proposal(s)" % len(staged))
+    self._changes.set_value(", ".join(f"{k}={v}" for k, v in staged.items()) or "No pending changes")
+    self._discard.set_value(f"{len(staged)} proposal(s)")
     self._panic.set_value("Disabled" if self._state.get("panic") else "Immediately revoke access")
     self._clear.set_value("Blocked" if self._state.get("panic") else "Not blocked")
-    self._unblock.set_value("%s blocked" % len(self._state.get("blacklist") or []))
-    self._history.set_value("%s: %s" % (last.get("event", ""), str(last.get("device",""))[:6]))
+    self._unblock.set_value(f"{len(self._state.get('blacklist') or [])} blocked")
+    self._history.set_value(f"{last.get('event', '')}: {str(last.get('device', ''))[:6]}")
 
   def _update_state(self):
     super()._update_state()
@@ -100,7 +100,7 @@ class LocalRemoteLayout(NavScroller):
     pending = self._state.get("pending")
     if not pending or pending.get("approved"):
       return
-    label = "%s: %s" % (pending.get("name", "Phone"), pending.get("code", ""))
+    label = f"{pending.get('name', 'Phone')}: {pending.get('code', '')}"
     gui_app.push_widget(BigConfirmationDialog(
       "Confirm Device " + label, self._icon, confirm_callback=lambda: self._act("approve")))
 

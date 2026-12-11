@@ -6,6 +6,7 @@ from openpilot.common.test import OpenpilotTestCase
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.common.params import Params
+from openpilot.selfdrive.locationd.calibrationd import PITCH_LIMITS, YAW_LIMITS, is_calibration_valid, sanity_clip
 from openpilot.selfdrive.locationd.calibrationd import Calibrator, INPUTS_NEEDED, INPUTS_WANTED, BLOCK_SIZE, MIN_SPEED_FILTER, \
                                                          MAX_YAW_RATE_FILTER, SMOOTH_CYCLES, HEIGHT_INIT, MAX_ALLOWED_PITCH_SPREAD, MAX_ALLOWED_YAW_SPREAD
 
@@ -85,29 +86,59 @@ class TestCalibrationd(OpenpilotTestCase):
     np.testing.assert_allclose(c.rpy, np.zeros(3))
 
 
+  def test_mount_change_boundaries(self):
+    status = log.ExtrinsicsCalibration.Status
+    for axis, bounds, limit in [(1, PITCH_LIMITS, MAX_ALLOWED_PITCH_SPREAD), (2, YAW_LIMITS, MAX_ALLOWED_YAW_SPREAD)]:
+      span = sanity_clip(np.full(3, 10.))[axis] - sanity_clip(np.full(3, -10.))[axis]
+      assert 0 < limit < bounds[1] - bounds[0] < span
+      for delta, reset in [(-1e-6, False), (0., False), (1e-6, True)]:
+        c = Calibrator(param_put=False)
+        c.valid_blocks = c.block_idx = INPUTS_NEEDED
+        middle = np.mean(bounds) if axis == 1 else 0.
+        c.rpys[:INPUTS_NEEDED, axis] = middle - (limit + delta) / 2
+        c.rpys[INPUTS_NEEDED - 1, axis] = middle + (limit + delta) / 2
+        assert all(is_calibration_valid(rpy) for rpy in c.rpys[:INPUTS_NEEDED])
+        c.update_status()
+        assert c.valid_blocks == (1 if reset else INPUTS_NEEDED)
+        assert c.cal_status == (status.recalibrating if reset else status.calibrated)
+
   def test_calibration_auto_reset(self):
-    c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
-    assert c.valid_blocks == INPUTS_NEEDED
-    np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=1e-3)
-    process_messages(c, [0.0, MAX_ALLOWED_PITCH_SPREAD*0.9, MAX_ALLOWED_YAW_SPREAD*0.9], BLOCK_SIZE + 10)
-    assert c.valid_blocks == INPUTS_NEEDED + 1
-    assert c.cal_status == log.ExtrinsicsCalibration.Status.calibrated
+    status = log.ExtrinsicsCalibration.Status
+    assert MAX_ALLOWED_PITCH_SPREAD == np.radians(40)
+    assert np.radians(18) < MAX_ALLOWED_YAW_SPREAD < np.radians(20)
 
-    c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
-    assert c.valid_blocks == INPUTS_NEEDED
-    np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0])
-    process_messages(c, [0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0], BLOCK_SIZE + 10)
-    assert c.valid_blocks == 1
-    assert c.cal_status == log.ExtrinsicsCalibration.Status.recalibrating
-    np.testing.assert_allclose(c.rpy, [0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0], atol=1e-2)
+    def block(c, axis, angle):
+      # Invert atan2 exactly. The old small-angle fixture lost large rotations.
+      for _ in range(BLOCK_SIZE):
+        c.handle_v_ego(20.)
+        trans = [20., 20. * np.tan(angle) if axis == 2 else 0., -20. * np.tan(angle) if axis == 1 else 0.]
+        c.handle_cam_odom(trans, [0.] * 3, [0.] * 3, [0.] * 3, [0., 0., HEIGHT_INIT.item()], [0.] * 3)
 
-    c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
-    assert c.valid_blocks == INPUTS_NEEDED
-    np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0])
-    process_messages(c, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], BLOCK_SIZE + 10)
-    assert c.valid_blocks == 1
-    assert c.cal_status == log.ExtrinsicsCalibration.Status.recalibrating
-    np.testing.assert_allclose(c.rpy, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], atol=1e-2)
+    for axis, bounds, limit in [(1, PITCH_LIMITS, MAX_ALLOWED_PITCH_SPREAD), (2, YAW_LIMITS, MAX_ALLOWED_YAW_SPREAD)]:
+      for sign in [-1., 1.]:
+        for offset in [-0.002, 0.002]:
+          c = Calibrator(param_put=False)
+          change = sign * (limit + offset)
+          start = np.zeros(3)
+          start[axis] = np.mean(bounds) - change / 2
+          target = start.copy()
+          target[axis] += change
+          assert is_calibration_valid(start) and is_calibration_valid(target)
+          block(c, axis, start[axis])
+          for _ in range(INPUTS_NEEDED - 1):
+            block(c, axis, 0.)
+          assert c.cal_status == status.calibrated
+          np.testing.assert_allclose(c.rpy, start, atol=1e-8)
+          block(c, axis, change)
+          if offset < 0:
+            assert c.valid_blocks == INPUTS_NEEDED + 1
+            assert c.cal_status == status.calibrated
+            continue
+          assert c.valid_blocks == 1
+          assert c.cal_status == status.recalibrating
+          np.testing.assert_allclose(c.rpy, target, atol=1e-8)
+          for _ in range(INPUTS_NEEDED):
+            block(c, axis, 0.)
+          assert c.valid_blocks == INPUTS_NEEDED
+          assert c.cal_status == status.calibrated
+          np.testing.assert_allclose(c.rpy, target, atol=1e-8)
