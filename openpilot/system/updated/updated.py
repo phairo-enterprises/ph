@@ -18,6 +18,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import AGNOS, HARDWARE
 from openpilot.common.version import get_build_metadata, SP_BRANCH_MIGRATIONS
+from openpilot.common.git import get_short_branch
+from openpilot.system.updated import pc_release
 from openpilot.system.updated.branch_switch_compat import apply_branch_switch_compat, is_agnos_downgrade
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
@@ -248,6 +250,7 @@ class Updater:
     self.params = Params()
     self.branches = defaultdict(str)
     self._has_internet: bool = False
+    self.pc_channel = get_short_branch(BASEDIR) == pc_release.CHANNEL
 
   @property
   def has_internet(self) -> bool:
@@ -255,6 +258,8 @@ class Updater:
 
   @property
   def target_branch(self) -> str:
+    if self.pc_channel:
+      return pc_release.CHANNEL
     b: str | None = self.params.get("UpdaterTargetBranch")
     if b is None:
       b = self.get_branch(BASEDIR)
@@ -358,6 +363,15 @@ class Updater:
   def check_for_update(self) -> None:
     cloudlog.info("checking for updates")
 
+    if self.pc_channel:
+      self.branches.clear()
+      self._has_internet = False
+      head = self.get_commit_hash(BASEDIR)
+      pc_release.verify_remote(BASEDIR, head)
+      self._has_internet = True
+      self.branches[pc_release.CHANNEL] = head
+      return
+
     excluded_branches = ('release2', 'release2-staging')
 
     try:
@@ -386,6 +400,8 @@ class Updater:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
   def fetch_update(self) -> None:
+    if self.pc_channel:
+      raise RuntimeError("PC installations require a reviewed PC installer")
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...", block=True)
@@ -485,7 +501,9 @@ def main() -> None:
         last_fetch = params.get("UpdaterLastFetchTime")
         timed_out = last_fetch is None or (datetime.datetime.now(datetime.UTC).replace(tzinfo=None) - last_fetch > datetime.timedelta(days=3))
         user_requested_fetch = wait_helper.user_request == UserRequest.FETCH
-        if params.get_bool("NetworkMetered") and not timed_out and not user_requested_fetch:
+        if updater.pc_channel:
+          cloudlog.info("PC installation matches the published commit. No overlay download.")
+        elif params.get_bool("NetworkMetered") and not timed_out and not user_requested_fetch:
           cloudlog.info("skipping fetch, connection metered")
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")

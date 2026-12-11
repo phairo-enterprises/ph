@@ -60,6 +60,58 @@ class TestPhone(unittest.TestCase):
     self.assertEqual(state["origin"], self.server.origin)
     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+  def test_paired_discovery_before_first_recording(self):
+    url = PREFIX + "capabilities"
+    self.assertEqual(self.get(url)[0], 401)
+    self.pair()
+    self.assertEqual(self.get(url, {"Host": "other.example"})[0], 403)
+    self.assertEqual(self.get(url, {"Origin": "https://backupstrats.com"})[0], 403)
+    self.assertEqual(self.get(url + "?version=2")[0], 400)
+    status, headers, body = self.get(url)
+    self.assertEqual(status, 200)
+    self.assertEqual(headers["Cache-Control"], "no-store")
+    self.assertNotIn("Access-Control-Allow-Origin", headers)
+    self.assertNotIn("Set-Cookie", headers)
+    self.assertEqual(json.loads(body), {
+      "schema": "wf.comma.capabilities.v1", "transport": "paired",
+      "runs": {"pageSize": 50},
+      "chunk": {"schema": "wf.comma.trail.v1", "maxSamples": 512},
+      "archive": {"schema": "wf.comma.archive.v1"},
+    })
+    self.assertFalse(self.db_path.exists())
+    self.assertEqual(self.get(PREFIX + "live")[0], 403)
+    self.server.retired.set()
+    self.assertEqual(self.get(url)[0], 503)
+
+  def test_discovered_limits_across_pages_segments_and_resume(self):
+    self.pair()
+    caps = json.loads(self.get(PREFIX + "capabilities")[2])
+    page, limit = caps["runs"]["pageSize"], caps["chunk"]["maxSamples"]
+    trip_ids = [f"{i:032x}" for i in range(2 * page + 3)]
+    samples = [{"tMs": i * 250, "xMm": i, "yMm": 0, "zMm": 0, "yawMrad": 0} for i in range(2 * limit + 3)]
+    with TripStore(self.db_path) as db:
+      for trip in trip_ids:
+        db.append(trip, 0, samples[:1])
+      # A newer segment moves a whole trip to the front, including earlier segments.
+      db.append(trip_ids[0], 4, samples)
+    found = []
+    for offset in (0, page, 2 * page, 3 * page):
+      body = json.loads(self.get(PREFIX + "runs?offset=" + str(offset))[2])
+      self.assertEqual(body["more"], offset < 2 * page)
+      self.assertLessEqual(len(body["runs"]), page)
+      found.extend(body["runs"])
+    self.assertEqual([run["trip"] for run in found], [trip_ids[0], *reversed(trip_ids[1:])])
+    self.assertEqual(found[0]["segments"], [{"segment": 0, "count": 1}, {"segment": 4, "count": len(samples)}])
+    query = "?trip=" + trip_ids[0]
+    archive = json.loads(self.get(PREFIX + "archive" + query)[2])
+    self.assertEqual(archive["schema"], caps["archive"]["schema"])
+    self.assertEqual([len(c["samples"]) for c in archive["chunks"]], [1, limit, limit, 3])
+    for row in archive["chunks"]:
+      self.assertEqual(row["schema"], caps["chunk"]["schema"])
+      suffix = f'&segment={row["segment"]}&start={row["start"]}'
+      self.assertEqual(json.loads(self.get(PREFIX + "chunk" + query + suffix)[2])["chunk"], row)
+    self.assertEqual(self.get(PREFIX + "archive?trip=" + self.trip)[0], 404)
+
   def test_resume_and_download_across_chunks_and_gaps(self):
     self.pair()
     self.assertEqual(json.loads(self.get(PREFIX+"runs")[2])["runs"], [])

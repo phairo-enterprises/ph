@@ -209,6 +209,15 @@ function send() {
 addEventListener("message", event => {
   const m = event.data;
   if (!child || event.source !== child || event.origin !== gameOrigin || !m || m.pair !== nonce) return;
+  // Discovery is separate from consent to send recordings. Only the selected
+  // drive's chunk stream is available through the public site's paired window.
+  if (m.type === "wf.comma.discover") {
+    if (paired && !child.closed) child.postMessage({type:"wf.comma.capabilities", pair:nonce, capabilities:{
+      schema:"wf.comma.capabilities.v1", transport:"bridge",
+      chunk:{schema:"wf.comma.trail.v1", maxSamples:512, ack:true, liveHintMs:1500}
+    }}, gameOrigin);
+    return;
+  }
   if (m.type === "wf.comma.ready") {
     ready = true;
     if (pending) send();

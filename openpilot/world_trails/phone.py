@@ -17,15 +17,31 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from openpilot.local_remote.controller import wifi_ipv4
-from openpilot.world_trails.live_feed import TRIP_ID, fresh_frame, live_reply
+from openpilot.world_trails.live_feed import LIVE_WINDOW, MAX_AGE_MS, TRIP_ID, fresh_frame, live_reply
 from openpilot.world_trails.offline_site import OfflineSite, SITE_ZIP
+from openpilot.world_trails.storage import CHUNK_SIZE
 
 PORT = 12783
 PREFIX = "/wf-trails/"
+RUN_PAGE_SIZE = 50
 PAIR_FILE = Path("/dev/shm/wf-comma-pair.json")
 HUD_FILE = Path("/dev/shm/wf-comma-trail.json")
 WIFI_RANGES = tuple(ipaddress.IPv4Network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 DIRECT_SUBNET = ipaddress.IPv4Network("192.168.66.0/24")
+
+
+def capabilities(direct: bool) -> dict:
+  """Advertise only the current transport's read protocol, independent of recording state."""
+  result = {
+    "schema": "wf.comma.capabilities.v1",
+    "transport": "direct" if direct else "paired",
+    "runs": {"pageSize": RUN_PAGE_SIZE},
+    "chunk": {"schema": "wf.comma.trail.v1", "maxSamples": CHUNK_SIZE},
+    "archive": {"schema": "wf.comma.archive.v1"},
+  }
+  if direct:
+    result["live"] = {"schema": "wf.comma.live.v1", "maxSamples": LIVE_WINDOW, "maxAgeMs": MAX_AGE_MS, "details": True}
+  return result
 
 
 def private_wifi(address):
@@ -182,19 +198,22 @@ class PhoneHandler(BaseHTTPRequestHandler):
         return self.reply(200, {"paired": True}, cookie=True)
       if not self.server.direct and not self.paired():
         return self.reply(401, {"error": "Pair with the current code displayed on the comma."})
+      if path == PREFIX + "capabilities":
+        if parts.query:
+          return self.reply(400, {"error": "Discovery accepts no parameters."})
+        return self.reply(200, capabilities(self.server.direct))
       query = parse_qs(parts.query, max_num_fields=4)
       with contextlib.closing(self.server.read_db(self.server.db_path)) as store:
         if path == PREFIX + "runs":
           offset = integer(query, "offset", 0)
-          trips = store.trips()
-          runs = trips[offset:offset+50]
-          return self.reply(200, {"runs": runs, "more": offset + len(runs) < len(trips)})
+          runs = store.trips(offset=offset, limit=RUN_PAGE_SIZE + 1)
+          return self.reply(200, {"runs": runs[:RUN_PAGE_SIZE], "more": len(runs) > RUN_PAGE_SIZE})
         trip = query.get("trip", [""])[0]
         if not TRIP_ID.fullmatch(trip):
           return self.reply(400, {"error": "Invalid run ID."})
         if path == PREFIX + "chunk":
           segment, start = integer(query, "segment", 0), integer(query, "start", 0)
-          chunk = store.chunk(trip, segment, start, 512)
+          chunk = store.chunk(trip, segment, start, CHUNK_SIZE)
           if not chunk:
             return self.reply(404, {"error": "Recording unavailable."})
           result = {"chunk": chunk}
@@ -223,8 +242,8 @@ class PhoneHandler(BaseHTTPRequestHandler):
 
   def archive(self, store, trip):
     # Freeze per-segment lengths before sending a bounded chunk at a time, including an active drive.
-    run = next((r for r in store.trips() if r["trip"] == trip), None)
-    if not run:
+    spans = store.spans(trip)
+    if not spans:
       return self.reply(404, {"error": "Recording unavailable."})
     self.headers_for(200, "application/json")
     # Download size is intentionally unknown until the final chunk is streamed.
@@ -235,12 +254,12 @@ class PhoneHandler(BaseHTTPRequestHandler):
     self.wfile.write(b'{"schema":"wf.comma.archive.v1","chunks":[')
     comma = b""
     try:
-      for span in run["segments"]:
+      for span in spans:
         start = 0
         while start < span["count"]:
           if self.server.retired.is_set():
             return
-          chunk = store.chunk(trip, span["segment"], start, min(512, span["count"] - start))
+          chunk = store.chunk(trip, span["segment"], start, min(CHUNK_SIZE, span["count"] - start))
           if not chunk or not chunk["samples"]:
             return  # Truncated download intentionally fails JSON parsing.
           self.wfile.write(comma + json.dumps(chunk, separators=(",", ":"), allow_nan=False).encode())

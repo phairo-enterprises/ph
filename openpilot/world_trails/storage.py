@@ -6,6 +6,7 @@ import sqlite3
 
 DB_PATH = Path("/data/world_trails/routes.sqlite3")
 SAMPLE_KEYS = ("tMs", "xMm", "yMm", "zMm", "yawMrad")
+CHUNK_SIZE = 512
 
 
 class TripStore:
@@ -73,14 +74,25 @@ class TripStore:
       self.db.executemany("INSERT INTO samples(owner, idx, t, x, y, z, yaw, telemetry) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows())
       self.db.execute("UPDATE segments SET count=count+? WHERE id=?", (len(samples), owner))
 
-  def trips(self):
+  def trips(self, *, offset=0, limit=-1):
+    # Page whole trips in newest-segment order. A page boundary must never split
+    # one trip's segments, even after a recorder interruption.
+    rows = self.db.execute("""
+      SELECT trip, segment, count FROM segments WHERE trip IN (
+        SELECT trip FROM segments GROUP BY trip ORDER BY MAX(id) DESC LIMIT ? OFFSET ?
+      ) ORDER BY id DESC
+    """, (limit, offset))
     trips: dict[str, list[dict[str, int]]] = {}
-    for trip, segment, count in self.db.execute("SELECT trip, segment, count FROM segments ORDER BY id DESC"):
+    for trip, segment, count in rows:
       trips.setdefault(trip, []).append({"segment": segment, "count": count})
     return [{"trip": trip, "segments": segments[::-1]} for trip, segments in trips.items()]
 
-  def chunk(self, trip, segment, start, limit=512):
-    if start < 0 or limit < 1 or limit > 512:
+  def spans(self, trip):
+    rows = self.db.execute("SELECT segment, count FROM segments WHERE trip=? ORDER BY id", (trip,))
+    return [{"segment": segment, "count": count} for segment, count in rows]
+
+  def chunk(self, trip, segment, start, limit=CHUNK_SIZE):
+    if start < 0 or limit < 1 or limit > CHUNK_SIZE:
       raise ValueError("invalid sample window")
     extra = ", s.telemetry" if self.has_telemetry else ", NULL"
     with closing(self.db.execute(f"""

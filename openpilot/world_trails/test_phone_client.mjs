@@ -9,6 +9,56 @@ const deviceOrigin = 'http://192.168.42.10:12783';
 const gameOrigin = 'https://backupstrats.com';
 const id = '1234567890abcdef1234567890abcdef';
 
+test('paired website discovery grants no transfer, URL forwarding or direct live access', async () => {
+  const elements = new Map(), listeners = new Map(), posts = [], reads = [];
+  const target = {closed:false, postMessage(message, origin) { posts.push({message,origin}); }};
+  let opened, valid = true;
+  function get(name) {
+    if (!elements.has(name)) elements.set(name, {hidden:true, getContext:()=>({clearRect(){}}), replaceChildren(){}});
+    return elements.get(name);
+  }
+  const app = vm.createContext({
+    document:{getElementById:get}, Option:class {}, URL, URLSearchParams, Uint8Array,
+    crypto:{getRandomValues(buffer){buffer.fill(2);return buffer;}}, location:{origin:deviceOrigin},
+    window:{open(url){opened=new URL(url);return target;}},
+    addEventListener:(name, listen)=>listeners.set(name,listen), setInterval(){},
+    async fetch(url) {
+      reads.push(url);
+      return valid ? {ok:true,status:200,json:async()=>({runs:[],more:false})} :
+        {ok:false,status:401,json:async()=>({error:'Pair again'})};
+    }
+  });
+  vm.runInContext(script,app);
+  await new Promise(resolve=>setImmediate(resolve));
+  get('game').onclick();
+  const pair = new URLSearchParams(opened.hash.slice(1)).get('pair');
+  const discover = (source=target, origin=gameOrigin, key=pair, type='wf.comma.discover') =>
+    listeners.get('message')({source,origin,data:{type,pair:key,url:'/wf-trails/live?details=1'}});
+  discover({});
+  discover(target,deviceOrigin);
+  discover(target,gameOrigin,'0'.repeat(32));
+  discover(target,gameOrigin,pair,'wf.comma.ready.v2');
+  target.closed=true;
+  discover();
+  assert.equal(posts.length,0);
+  target.closed=false;
+  discover();
+  assert.deepEqual(JSON.parse(JSON.stringify(posts)), [{origin:gameOrigin,message:{
+    type:'wf.comma.capabilities',pair,capabilities:{
+      schema:'wf.comma.capabilities.v1',transport:'bridge',
+      chunk:{schema:'wf.comma.trail.v1',maxSamples:512,ack:true,liveHintMs:1500}
+    }
+  }}]);
+  assert.equal(vm.runInContext('ready',app),false);
+  assert.deepEqual(reads,['/wf-trails/runs?offset=0']);
+  valid=false;
+  listeners.get('visibilitychange')();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(get('pairing').hidden,false);
+  discover();
+  assert.equal(posts.length,1);
+});
+
 test('offline plot and exact-origin handoff survive a suspended tab, lost acknowledgement and duplicate', async () => {
   let now = 1000, count = 0, extraRuns = [];
   const second = 'c'.repeat(32), third = 'd'.repeat(32);

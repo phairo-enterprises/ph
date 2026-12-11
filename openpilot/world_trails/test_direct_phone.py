@@ -102,6 +102,38 @@ class TestDirectPhone(unittest.TestCase):
     self.hud.unlink()
     self.assertEqual(self.live()["state"],"waiting")
 
+  def test_direct_discovery_matches_live_protocol_and_access_checks(self):
+    url = "/wf-trails/capabilities"
+    status, headers, body = self.get(url)
+    self.assertEqual(status, 200)
+    self.assertEqual(headers["Cache-Control"], "no-store")
+    caps = json.loads(body)
+    self.assertEqual(caps["schema"], "wf.comma.capabilities.v1")
+    self.assertEqual(caps["transport"], "direct")
+    live = caps["live"]
+    self.assertEqual(live, {"schema": "wf.comma.live.v1", "maxSamples": 32, "maxAgeMs": 1500, "details": True})
+    self.assertFalse(self.db.exists())
+    self.snap(63)
+    base = "?details=1&trip=" + ID + "&segment=0&next="
+    packet = self.live(base + str(63 - live["maxSamples"]))
+    self.assertEqual(packet["schema"], live["schema"])
+    self.assertEqual(packet["chunk"]["schema"], caps["chunk"]["schema"])
+    self.assertEqual(len(packet["chunk"]["samples"]), live["maxSamples"])
+    self.assertFalse(packet["reset"])
+    self.assertTrue(self.live(base + str(62 - live["maxSamples"]))["reset"])
+    self.snap(64, age=live["maxAgeMs"] + 1)
+    self.assertEqual(self.live()["state"], "waiting")
+    self.assertEqual(self.get(url)[2], body)
+    self.profile.return_value = False
+    cookie = {"Cookie": "wf_trail=" + self.server.session_token}
+    self.assertEqual(self.get(url, cookie)[0], 403)
+    self.profile.return_value = True
+    self.peer.return_value = False
+    self.assertEqual(self.get(url, cookie)[0], 403)
+    self.peer.return_value = True
+    self.server.retired.set()
+    self.assertEqual(self.get(url)[0], 503)
+
   def test_no_profile_no_data_even_with_same_bind_address_and_pairing(self):
     self.assertFalse(direct_peer("10.0.0.2"))
     self.assertTrue(direct_peer("192.168.66.2"))

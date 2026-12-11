@@ -6,13 +6,15 @@ from openpilot.world_trails.display import TRAIL_SNAPSHOT, _read_snapshot
 from openpilot.world_trails.storage import SAMPLE_KEYS
 
 TRIP_ID = re.compile(r"^[a-f0-9]{32}$")
+LIVE_WINDOW = 32
+MAX_AGE_MS = 1500
 
 
 def fresh_frame(path=TRAIL_SNAPSHOT):
   data = _read_snapshot(path, 128_000)
   stamp, samples = data.get("monoMs"), data.get("samples")
   trip, segment = data.get("trip"), data.get("segment")
-  if (type(stamp) is not int or not 0 <= time.monotonic_ns() // 1_000_000 - stamp <= 1500 or
+  if (type(stamp) is not int or not 0 <= time.monotonic_ns() // 1_000_000 - stamp <= MAX_AGE_MS or
       not isinstance(trip, str) or not TRIP_ID.fullmatch(trip) or type(segment) is not int or segment < 0 or
       not isinstance(samples, list) or not 1 <= len(samples) <= 64 or not isinstance(samples[-1], dict)):
     return None
@@ -40,7 +42,7 @@ def live_reply(query, path=TRAIL_SNAPSHOT):
     return state
   same = trip == frame["trip"] and int(query["segment"][0]) == frame["segment"]
   offset = int(query["next"][0]) if same else end - 1
-  reset = not same or not max(end - min(len(samples), 32), 0) <= offset <= end
+  reset = not same or not max(end - min(len(samples), LIVE_WINDOW), 0) <= offset <= end
   if reset:
     offset = end - 1
   state.update(state="live", next=end, reset=reset)
