@@ -23,4 +23,4 @@ mount --bind artifacts "$r/data/results"
 cp inside.sh "$r/data/check/"
 if test -d installer; then cp -R installer "$r/data/check/"; fi
 chown -R 1000:1000 "$r/home/comma" "$r/data"
-unshare -n chroot --userspec=1000:1000 "$r" /usr/bin/env -i HOME=/home/comma USER=comma LOGNAME=comma LANG=C.UTF-8 CI=1 PATH=/usr/local/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin VIRTUAL_ENV=/usr/local/venv /bin/bash /data/check/inside.sh "$1"
+unshare -n bash -c 'ip link set lo up; exec "$@"' _ chroot --userspec=1000:1000 "$r" /usr/bin/env -i HOME=/home/comma USER=comma LOGNAME=comma LANG=C.UTF-8 CI=1 PATH=/usr/local/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin VIRTUAL_ENV=/usr/local/venv /bin/bash /data/check/inside.sh "$1"
