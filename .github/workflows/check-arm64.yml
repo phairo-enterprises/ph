@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  PIN: 9511b860e0b01dec04e497ca851c50925f9ebeaf
+  PIN: 5f48b4566ce7bfc96ed92be7b5bda5d3c610d8c0
   SOURCE_BRANCH: verify/comma4-pc-20261211-v1
   MAX_ZIP: 6d01caa7d9f742cb2e5e4dc426a606755581b8f2a6236567b69047b99bd769bc
 jobs:
